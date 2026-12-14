@@ -32,9 +32,11 @@ class AppInfoClient {
             return pick(response.data).asListOrEmpty(
               (e) => pick(e.asMapOrThrow()).letOrThrow(
                 (e) => AppVersion(
-                  version: Version.parse(e('tag_name').asStringOrThrow()),
-                  name: e('name').asStringOrThrow(),
-                  description: e('body').asStringOrThrow(),
+                  version: AppVersion.parseVersion(
+                    e('tag_name').asStringOrThrow(),
+                  ),
+                  name: e('name').asStringOrNull() ?? '',
+                  description: e('body').asStringOrNull() ?? '',
                   date: e('published_at').asDateTimeOrThrow(),
                   binaries: e('assets').asListOrEmpty(
                     (e) => e('name').asStringOrThrow().split('.').last,
@@ -43,6 +45,12 @@ class AppInfoClient {
               ),
             );
           } on PickException catch (e) {
+            throw AppUpdaterException(
+              requestOptions: response.requestOptions,
+              response: response,
+              error: e,
+            );
+          } on FormatException catch (e) {
             throw AppUpdaterException(
               requestOptions: response.requestOptions,
               response: response,
@@ -61,7 +69,7 @@ class AppInfoClient {
   Future<List<AppVersion>> getNewVersions({bool beta = false}) async {
     List<AppVersion> versions = await getVersions();
     AppVersion current = AppVersion(
-      version: Version.parse('${info.version}+${info.buildNumber}'),
+      version: AppVersion.parseVersion('${info.version}+${info.buildNumber}'),
     );
 
     // Remove prior versions
@@ -133,6 +141,10 @@ class AppVersion {
     this.date,
     this.binaries,
   });
+
+  /// Parses a semantic version string, tolerating an optional leading `v`/`V`.
+  static Version parseVersion(String raw) =>
+      Version.parse(raw.trim().replaceFirst(RegExp(r'^[vV]'), ''));
 
   /// Name of this version.
   final String? name;

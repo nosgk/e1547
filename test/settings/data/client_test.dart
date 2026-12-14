@@ -61,4 +61,75 @@ void main() {
 
     expect(offered.map((e) => e.version.toString()), ['1.2.0+3', '1.1.0+2']);
   });
+
+  test('parseVersion accepts v-prefixed and prerelease semver tags', () {
+    expect(AppVersion.parseVersion('v21.2.1'), Version.parse('21.2.1'));
+    expect(AppVersion.parseVersion('V21.2.1'), Version.parse('21.2.1'));
+    expect(
+      AppVersion.parseVersion('v21.2.1-pre.1'),
+      Version.parse('21.2.1-pre.1'),
+    );
+    expect(AppVersion.parseVersion('21.2.1+109'), Version.parse('21.2.1+109'));
+  });
+
+  test('handles v-prefixed prerelease progression with beta flag', () async {
+    AppInfo.initializeMock(
+      developer: 'tester',
+      github: null,
+      discord: null,
+      website: null,
+      kofi: null,
+      email: null,
+      forumTopicId: null,
+      appName: 'e1547',
+      packageName: 'net.e1547',
+      version: '21.2.1',
+      buildNumber: '109',
+      source: Source.IS_INSTALLED_FROM_OTHER_SOURCE,
+    );
+
+    final stableClient = ReleasedVersionsClient([
+      AppVersion(version: AppVersion.parseVersion('v21.2.2')),
+      AppVersion(version: AppVersion.parseVersion('v21.2.2-pre.1')),
+      AppVersion(version: AppVersion.parseVersion('v21.2.1')),
+    ]);
+
+    final stableOnly = await stableClient.getNewVersions();
+    expect(stableOnly.map((e) => e.version.toString()), ['21.2.2']);
+
+    final withBeta = await stableClient.getNewVersions(beta: true);
+    expect(withBeta.map((e) => e.version.toString()), [
+      '21.2.2',
+      '21.2.2-pre.1',
+    ]);
+
+    AppInfo.initializeMock(
+      developer: 'tester',
+      github: null,
+      discord: null,
+      website: null,
+      kofi: null,
+      email: null,
+      forumTopicId: null,
+      appName: 'e1547',
+      packageName: 'net.e1547',
+      version: '21.2.1-pre.1',
+      buildNumber: '115',
+      source: Source.IS_INSTALLED_FROM_OTHER_SOURCE,
+    );
+
+    final preClient = ReleasedVersionsClient([
+      AppVersion(version: AppVersion.parseVersion('v21.2.2-pre.1')),
+      AppVersion(version: AppVersion.parseVersion('v21.2.1')),
+      AppVersion(version: AppVersion.parseVersion('v21.2.1-pre.2')),
+      AppVersion(version: AppVersion.parseVersion('v21.2.1-pre.1')),
+    ]);
+
+    final fromPre = await preClient.getNewVersions();
+    expect(fromPre.map((e) => e.version.toString()), [
+      '21.2.2-pre.1',
+      '21.2.1',
+      '21.2.1-pre.2',
+    ]);
+  });
 }

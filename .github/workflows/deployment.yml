@@ -1,128 +1,105 @@
-name: Application Release
+name: Android Build & Release
 
+# 手动触发：可选 pre-release / release 与 v8a / debug，默认 pre-release + v8a。
+# 版本号按 SemVer 随构建自动递增（从 v21.2.1 起步），仅基于 Git Tag 管理，不回写分支提交。
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "版本递增类型（Debug 构建建议选 none）"
+      release_type:
+        description: "发布类型（pre-release 预发布 / release 正式发布；默认 pre-release）"
         required: true
         type: choice
-        default: "none"
+        default: "pre-release"
         options:
-          - none
-          - major
-          - minor
-          - patch
-          - pre
+          - pre-release
           - release
-      release_title:
-        description: "发布标题（GitHub Release 名称，可留空）"
-        type: string
-        required: false
-      platforms:
-        description: "构建平台（单选平台时产物仅上传 Artifacts，不发布）"
+      build_type:
+        description: "构建变体（v8a = arm64-v8a 正式包，debug = arm64-v8a 调试包；默认 v8a）"
+        required: true
         type: choice
-        default: "all"
+        default: "v8a"
         options:
-          - all
-          - android
-          - ios
-          - windows
-          - linux
-      build_debug:
-        description: "构建安卓 Debug 版（仅 arm64-v8a，调试签名，跳过发布）"
-        type: boolean
-        default: false
+          - v8a
+          - debug
+      version_bump:
+        description: "语义化版本递增级别（存在未转正 pre-release 时默认沿用当前目标版本）"
+        required: true
+        type: choice
+        default: "patch"
+        options:
+          - patch
+          - minor
+          - major
+      release_title:
+        description: "GitHub Release 标题（留空默认使用版本号标签）"
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: "要构建的 ref（分支名、标签或提交哈希；留空默认当前分支）"
+        required: false
+        type: string
+        default: ""
       dry_run:
-        description: "试运行（只构建不发布）"
-        type: boolean
-        default: false
-      skip_playstore:
-        description: "跳过 Play Store 上架"
-        type: boolean
-        default: false
-      skip_github_release:
-        description: "跳过 GitHub Release 发布"
-        type: boolean
-        default: false
-      skip_forum:
-        description: "跳过 e621 论坛发帖"
+        description: "试运行（仅构建并上传 Artifact，不创建 Tag 与 GitHub Release）"
+        required: false
         type: boolean
         default: false
 
-env:
-  VERSION_BUMP: ${{ github.event.inputs.version }}
-  RELEASE_TITLE: ${{ github.event.inputs.release_title }}
-  DRY_RUN: ${{ github.event.inputs.dry_run }}
+permissions:
+  contents: write
+
+# 串行化发布任务，避免并发构建读取到相同旧 Tag 导致版本号冲突。
+concurrency:
+  group: android-release
+  cancel-in-progress: false
 
 jobs:
-  plan:
-    name: 构建规划
+  android-release:
+    name: Build & Publish Android (${{ inputs.release_type }} / ${{ inputs.build_type }})
     runs-on: ubuntu-latest
-    outputs:
-      android: ${{ steps.plan.outputs.android }}
-      ios: ${{ steps.plan.outputs.ios }}
-      windows: ${{ steps.plan.outputs.windows }}
-      linux: ${{ steps.plan.outputs.linux }}
-      debug: ${{ steps.plan.outputs.debug }}
-      release: ${{ steps.plan.outputs.release }}
     steps:
-      - name: plan builds
-        id: plan
+      - name: checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref != '' && inputs.ref || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: fetch tags and resolve commit
+        id: meta
         run: |
-          platforms="${{ github.event.inputs.platforms }}"
-          debug="${{ github.event.inputs.build_debug }}"
-          # Debug 构建是安卓专属：强制只构建安卓
-          if [ "$debug" = "true" ]; then
-            platforms="android"
-          fi
-
-          android=false
-          ios=false
-          windows=false
-          linux=false
-          case "$platforms" in
-            all)     android=true; ios=true;     windows=true; linux=true ;;
-            android) android=true ;;
-            ios)     ios=true ;;
-            windows) windows=true ;;
-            linux)   linux=true ;;
-          esac
-
-          # 只有全平台 Release 构建才进入发布链
-          release=false
-          if [ "$platforms" = "all" ] && [ "$debug" != "true" ]; then
-            release=true
-          fi
-
+          git fetch --tags --force origin
+          COMMIT_SHA=$(git rev-parse HEAD)
+          SHORT_SHA=$(git rev-parse --short HEAD)
           {
-            echo "android=$android"
-            echo "ios=$ios"
-            echo "windows=$windows"
-            echo "linux=$linux"
-            echo "debug=$debug"
-            echo "release=$release"
+            echo "commit_sha=$COMMIT_SHA"
+            echo "short_sha=$SHORT_SHA"
           } >> "$GITHUB_OUTPUT"
 
-  android-build:
-    name: 安卓构建
-    needs: plan
-    if: ${{ needs.plan.outputs.android == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: setup actions
-        uses: actions/checkout@v7
+      - name: compute next semantic version
+        id: version
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          VERSION_BUMP: ${{ inputs.version_bump }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python3 ./.github/workflows/next_version.py \
+            --release-type "$RELEASE_TYPE" \
+            --bump "$VERSION_BUMP" \
+            --run-number "$RUN_NUMBER" \
+            --github-output "$GITHUB_OUTPUT"
 
-      - name: Setup Java
+      - name: setup Java
         uses: actions/setup-java@v5
         with:
-          distribution: "temurin"
+          distribution: temurin
           java-version: "17"
 
       - name: parse flutter version
         run: |
-          export FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
-          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> $GITHUB_ENV
+          FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
+          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> "$GITHUB_ENV"
 
       - name: setup flutter
         uses: subosito/flutter-action@v2
@@ -133,14 +110,9 @@ jobs:
       - name: get flutter dependencies
         run: flutter pub get
 
-      - name: bump version
-        if: ${{ github.event.inputs.version != 'none' && needs.plan.outputs.release == 'true' }}
-        run: |
-          dart pub global activate cider
-          dart pub global run cider bump ${{ env.VERSION_BUMP }} --bump-build
-
-      - name: configure release keys
-        if: ${{ needs.plan.outputs.debug != 'true' }}
+      - name: configure release signing keys
+        id: signing
+        if: ${{ inputs.build_type == 'v8a' }}
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEYCONFIG: ${{ secrets.KEYCONFIG }}
@@ -149,6 +121,7 @@ jobs:
           if [ -n "$KEYSTORE" ] && [ -n "$KEYCONFIG" ]; then
             echo "$KEYSTORE" | base64 -d > android/keys/key.pkcs
             echo "$KEYCONFIG" | base64 -d > android/keys/key.properties
+            echo "mode=release-keystore" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::No signing secrets found. Generating a one-off self-signed release keystore. Install it over previous builds only after uninstalling them."
             keytool -genkeypair \
@@ -164,496 +137,159 @@ jobs:
               echo "keyAlias=release"
               echo "keyPassword=e1547key"
             } > android/keys/key.properties
+            echo "mode=ephemeral-self-signed" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: build APK
-        run: |
-          if [ "${{ needs.plan.outputs.debug }}" = "true" ]; then
-            flutter build apk --debug --target-platform android-arm64
-          else
-            flutter build apk
-          fi
-
-      - name: build AAB
-        if: ${{ needs.plan.outputs.debug != 'true' }}
-        run: flutter build appbundle
-
-      - name: package release
-        run: |
-          if [ "${{ needs.plan.outputs.debug }}" = "true" ]; then
-            mv build/app/outputs/apk/debug/app-arm64-v8a-debug.apk app-arm64-v8a-debug.apk
-          else
-            mv build/app/outputs/apk/release/app-universal-release.apk app-universal-release.apk
-            mv build/app/outputs/apk/release/app-arm64-v8a-release.apk app-arm64-v8a-release.apk
-            mv build/app/outputs/apk/release/app-armeabi-v7a-release.apk app-armeabi-v7a-release.apk
-            mv build/app/outputs/bundle/release/app-release.aab app-release.aab
-          fi
-
-      - name: upload Debug APK to artifacts
-        if: ${{ needs.plan.outputs.debug == 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: debug-apk-arm64
-          path: app-arm64-v8a-debug.apk
-
-      - name: upload Universal APK to artifacts
-        if: ${{ needs.plan.outputs.debug != 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-apk-universal
-          path: app-universal-release.apk
-
-      - name: upload ARM64 APK to artifacts
-        if: ${{ needs.plan.outputs.debug != 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-apk-arm64
-          path: app-arm64-v8a-release.apk
-
-      - name: upload ARMv7 APK to artifacts
-        if: ${{ needs.plan.outputs.debug != 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-apk-armv7
-          path: app-armeabi-v7a-release.apk
-
-      - name: upload AAB to artifacts
-        if: ${{ needs.plan.outputs.debug != 'true' }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-aab
-          path: app-release.aab
-
-  ios-build:
-    name: iOS 构建
-    needs: plan
-    if: ${{ needs.plan.outputs.ios == 'true' }}
-    runs-on: macos-latest
-    steps:
-      - name: setup actions
-        uses: actions/checkout@v7
-
-      - name: parse flutter version
-        run: |
-          export FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
-          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> $GITHUB_ENV
-
-      - name: setup flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - name: get flutter dependencies
-        run: flutter pub get
-
-      - name: bump version
-        if: ${{ github.event.inputs.version != 'none' && needs.plan.outputs.release == 'true' }}
-        run: |
-          dart pub global activate cider
-          dart pub global run cider bump ${{ env.VERSION_BUMP }} --bump-build
-
-      - name: build IPA
-        run: flutter build ios --no-codesign
-
-      - name: package release
-        run: |
-          cd build/ios/iphoneos
-          mkdir Payload
-          mv Runner.app Payload/Runner.app
-          zip -9 -r Runner.zip Payload
-          mv Runner.zip ../../../Runner.ipa
-
-      - name: upload IPA to artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-ios
-          path: Runner.ipa
-
-  windows-build:
-    name: Windows 构建
-    needs: plan
-    if: ${{ needs.plan.outputs.windows == 'true' }}
-    runs-on: windows-latest
-    steps:
-      - name: setup actions
-        uses: actions/checkout@v7
-
-      - name: parse flutter version
-        shell: bash
-        run: |
-          export FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
-          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> $GITHUB_ENV
-
-      - name: setup flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - name: get flutter dependencies
-        run: flutter pub get
-
-      - name: bump version
-        if: ${{ github.event.inputs.version != 'none' && needs.plan.outputs.release == 'true' }}
-        shell: bash
-        run: |
-          dart pub global activate cider
-          dart pub global run cider bump ${{ env.VERSION_BUMP }} --bump-build
-
-      - name: setup ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: install InnoSetup
-        run: bundle exec fastlane windows bootstrap
-
-      - name: build EXE
-        run: bundle exec fastlane windows build
-
-      - name: package release
-        shell: bash
-        run: mv "$(find dist -name '*.exe' | head -1)" e1547-setup.exe
-
-      - name: upload EXE to artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-exe
-          path: e1547-setup.exe
-
-  linux-build:
-    name: Linux 构建
-    needs: plan
-    if: ${{ needs.plan.outputs.linux == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: setup actions
-        uses: actions/checkout@v7
-
-      - name: install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config \
-            libgtk-3-dev liblzma-dev libmpv-dev mpv
-
-      - name: parse flutter version
-        run: |
-          export FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
-          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> $GITHUB_ENV
-
-      - name: setup flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - name: get flutter dependencies
-        run: flutter pub get
-
-      - name: bump version
-        if: ${{ github.event.inputs.version != 'none' && needs.plan.outputs.release == 'true' }}
-        run: |
-          dart pub global activate cider
-          dart pub global run cider bump ${{ env.VERSION_BUMP }} --bump-build
-
-      - name: setup ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: build bundle
-        run: bundle exec fastlane linux build
-
-      - name: build DEB
+      - name: build Android APK
         env:
-          DESTDIR: dist/linux/root
+          BUILD_TYPE: ${{ inputs.build_type }}
+          BUILD_NAME: ${{ steps.version.outputs.build_name }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
-          bundle exec fastlane linux install
-          bundle exec fastlane linux pkgdeb
-
-      - name: package release
-        run: |
-          mv dist/linux/*.deb e1547.deb
-          cp -r build/linux/x64/release/bundle e1547
-          tar czf e1547.tar.gz e1547
-
-      - name: upload DEB to artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-deb
-          path: e1547.deb
-
-      - name: upload tarball to artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: release-tar
-          path: e1547.tar.gz
-
-  release:
-    name: 发布与上架
-    needs: [android-build, ios-build, windows-build, linux-build]
-    if: ${{ needs.plan.outputs.release == 'true' && github.ref == 'refs/heads/master' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: mint publisher token
-        id: publisher
-        uses: actions/create-github-app-token@v3
-        with:
-          app-id: ${{ secrets.PUBLISHER_APP_ID }}
-          private-key: ${{ secrets.PUBLISHER_PRIVATE_KEY }}
-
-      - name: setup actions
-        uses: actions/checkout@v7
-        with:
-          token: ${{ steps.publisher.outputs.token }}
-
-      - name: setup ruby
-        uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "3.3"
-          bundler-cache: true
-
-      - name: parse flutter version
-        run: |
-          export FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
-          echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> $GITHUB_ENV
-
-      - name: setup flutter
-        uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-
-      - name: setup cider
-        run: dart pub global activate cider
-
-      - name: bump and release version
-        if: ${{ github.event.inputs.version != 'none' }}
-        run: |
-          cider bump ${{ env.VERSION_BUMP }} --bump-build
-          cider release
-
-      - name: get new version
-        run: echo "VERSION=$(cider version)" >> $GITHUB_ENV
-
-      - name: get new build number
-        run: |
-          VERSION=${{ env.VERSION }}
-          BUILD_NUMBER=${VERSION#*+}
-          echo "BUILD_NUMBER=$BUILD_NUMBER" >> $GITHUB_ENV
-
-      - name: write playstore changelogs
-        run: bundle exec fastlane android changelog
-
-      - name: verify changelog body is non-empty
-        run: |
-          file="./fastlane/metadata/android/en-US/changelogs/${{ env.BUILD_NUMBER }}.txt"
-          if [ ! -s "$file" ] || ! grep -q '[^[:space:]]' "$file"; then
-            echo "::error::$file is empty"
-            exit 1
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            flutter build apk --debug \
+              --target-platform android-arm64 \
+              --build-name="$BUILD_NAME" \
+              --build-number="$BUILD_NUMBER"
+          else
+            flutter build apk --release \
+              --target-platform android-arm64 \
+              --build-name="$BUILD_NAME" \
+              --build-number="$BUILD_NUMBER"
           fi
 
-      - name: commit version increase
-        if: ${{ github.event.inputs.version != 'none' && github.event.inputs.dry_run != 'true' }}
-        uses: EndBug/add-and-commit@v11
-        with:
-          message: increased version
-          default_author: github_actions
-          github_token: ${{ steps.publisher.outputs.token }}
-          add: |
-            pubspec.yaml
-            CHANGELOG.md
-            fastlane
-
-      - name: download Universal APK from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-apk-universal
-
-      - name: download ARM64 APK from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-apk-arm64
-
-      - name: download ARMv7 APK from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-apk-armv7
-
-      - name: download AAB from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-aab
-
-      - name: download IPA from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-ios
-
-      - name: download EXE from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-exe
-
-      - name: download DEB from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-deb
-
-      - name: download tarball from artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: release-tar
-
-      - name: arrange asset files
-        run: |
-          mkdir -p build/app/outputs/bundle/release
-          mv app-release.aab build/app/outputs/bundle/release/
-          mv app-universal-release.apk e1547-universal.apk
-          mv app-arm64-v8a-release.apk e1547-arm64.apk
-          mv app-armeabi-v7a-release.apk e1547-armv7.apk
-          mv Runner.ipa e1547.ipa
-
-      - name: configure playstore keys
+      - name: package and verify APK
+        id: package
         env:
-          KEYSTORE: ${{ secrets.PLAYSTORE }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          mkdir -p android/keys
-          echo "$KEYSTORE" > android/keys/playstore.json
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            source_apk="build/app/outputs/apk/debug/app-arm64-v8a-debug.apk"
+            apk_file="e1547-${TAG}-arm64-v8a-debug.apk"
+            artifact_name="android-${TAG}-arm64-v8a-debug"
+          else
+            source_apk="build/app/outputs/apk/release/app-arm64-v8a-release.apk"
+            apk_file="e1547-${TAG}-arm64-v8a-release.apk"
+            artifact_name="android-${TAG}-arm64-v8a-release"
+          fi
 
-      - name: publish to Play Store
-        if: ${{ github.event.inputs.skip_playstore != 'true' }}
-        run: bundle exec fastlane android upload validate_only:${{ github.event.inputs.dry_run }}
+          test -f "$source_apk"
+          cp "$source_apk" "$apk_file"
 
-      - name: create release
-        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.skip_github_release != 'true' }}
-        uses: softprops/action-gh-release@v3
-        with:
-          token: ${{ steps.publisher.outputs.token }}
-          tag_name: ${{ env.VERSION }}
-          name: ${{ env.RELEASE_TITLE }}
-          body_path: ./fastlane/metadata/android/en-US/changelogs/${{ env.BUILD_NUMBER }}.txt
-          files: |
-            e1547-universal.apk
-            e1547-arm64.apk
-            e1547-armv7.apk
-            e1547.ipa
-            e1547-setup.exe
-            e1547.deb
-            e1547.tar.gz
+          # 验证产物包含 arm64-v8a 原生库
+          unzip -l "$apk_file" | grep -q 'lib/arm64-v8a/libflutter.so'
+          if [ "$BUILD_TYPE" = "v8a" ]; then
+            unzip -l "$apk_file" | grep -q 'lib/arm64-v8a/libapp.so'
+          fi
 
-  forum-publish:
-    name: 论坛发帖
-    needs: [release]
-    if: ${{ github.ref == 'refs/heads/master' && github.event.inputs.skip_forum != 'true' && github.event.inputs.dry_run != 'true' }}
-    runs-on: ubuntu-latest
-    env:
-      DMARK_VERSION: '2.0.0'
-    steps:
-      - name: setup actions
-        uses: actions/checkout@v7
-        with:
-          ref: master
+          sha_file="${apk_file}.sha256"
+          sha256sum "$apk_file" > "$sha_file"
+          apk_sha256=$(awk '{print $1}' "$sha_file")
+          apk_size=$(du -h "$apk_file" | awk '{print $1}')
 
-      - name: setup node
-        uses: actions/setup-node@v7
-        with:
-          node-version: '24'
-
-      - name: setup dart
-        uses: dart-lang/setup-dart@v1
-
-      - name: setup cider
-        run: dart pub global activate cider
-
-      - name: extract release metadata
-        id: meta
-        run: |
-          VERSION=$(cider version)
-          BUILD_NUMBER=${VERSION#*+}
-          TOPIC_ID=$(grep -oP "forumTopicId:\s*\K\d+" lib/app/data/initialize.dart)
-          GITHUB_SLUG=$(grep -oP "github:\s*'\K[^']+" lib/app/data/initialize.dart)
-          DISCORD_INVITE=$(grep -oP "discord:\s*'\K[^']+" lib/app/data/initialize.dart)
-          DEVELOPER=$(grep -oP "developer:\s*'\K[^']+" lib/app/data/initialize.dart)
-          PACKAGE_NAME=$(grep -oP 'applicationId\s*=\s*"\K[^"]+' android/app/build.gradle.kts)
           {
-            echo "version=$VERSION"
-            echo "build_number=$BUILD_NUMBER"
-            echo "topic_id=$TOPIC_ID"
-            echo "github_slug=$GITHUB_SLUG"
-            echo "discord_invite=$DISCORD_INVITE"
-            echo "developer=$DEVELOPER"
-            echo "package_name=$PACKAGE_NAME"
+            echo "apk_file=$apk_file"
+            echo "sha_file=$sha_file"
+            echo "artifact_name=$artifact_name"
+            echo "apk_sha256=$apk_sha256"
+            echo "apk_size=$apk_size"
           } >> "$GITHUB_OUTPUT"
 
-      - name: extract version changelog markdown
-        run: |
-          cider describe --only-body "${{ steps.meta.outputs.version }}" \
-            > version_changelog.md
+      - name: upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: |
+            ${{ steps.package.outputs.apk_file }}
+            ${{ steps.package.outputs.sha_file }}
+          if-no-files-found: error
 
-      - name: verify changelog body is non-empty
+      - name: prepare release notes
+        id: notes
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          FULL_VERSION: ${{ steps.version.outputs.full_version }}
+          RELEASE_TYPE: ${{ inputs.release_type }}
+          BUILD_TYPE: ${{ inputs.build_type }}
+          RELEASE_TITLE: ${{ inputs.release_title }}
+          PREV_TAG: ${{ steps.version.outputs.previous_tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          APK_FILE: ${{ steps.package.outputs.apk_file }}
+          APK_SIZE: ${{ steps.package.outputs.apk_size }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
-          if [ ! -s version_changelog.md ] || ! grep -q '[^[:space:]]' version_changelog.md; then
-            echo "::error::version_changelog.md is empty"
-            exit 1
+          if [ -n "$RELEASE_TITLE" ]; then
+            title=$(printf '%s' "$RELEASE_TITLE" | tr '\r\n' ' ')
+          elif [ "$BUILD_TYPE" = "debug" ]; then
+            title="${TAG} (arm64-v8a Debug)"
+          else
+            title="${TAG}"
+          fi
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+
+          variant_label="arm64-v8a (Release)"
+          if [ "$BUILD_TYPE" = "debug" ]; then
+            variant_label="arm64-v8a (Debug，包名后缀 .debug，可与正式版共存)"
           fi
 
-      - name: download dmark
-        run: |
-          curl -fsSL \
-            "https://libs.cdn.clynamic.net/dmark/${DMARK_VERSION}/dmark.md.js" \
-            -o dmark.mjs
+          commits=""
+          if [ -n "$PREV_TAG" ] && git rev-parse --verify "${PREV_TAG}^{commit}" >/dev/null 2>&1; then
+            commits=$(git log --no-merges --pretty=format:'- %s (`%h`)' "${PREV_TAG}..HEAD" -n 50 || true)
+          fi
+          if [ -z "$commits" ]; then
+            commits=$(git log -1 --pretty=format:'- %s (`%h`)')
+          fi
 
-      - name: convert markdown to dtext
-        run: |
-          cat > convert.mjs <<'EOF'
-          import { convertMarkdownToDText } from './dmark.mjs';
-          import { readFileSync, writeFileSync } from 'node:fs';
-          const md = readFileSync('version_changelog.md', 'utf8');
-          const { output } = convertMarkdownToDText(md);
-          writeFileSync('version_changelog.dtext', `${output}\n`);
-          EOF
-          node convert.mjs
-
-      - name: assemble forum post body
-        run: |
-          VERSION='${{ steps.meta.outputs.version }}'
-          PACKAGE_NAME='${{ steps.meta.outputs.package_name }}'
-          GITHUB_SLUG='${{ steps.meta.outputs.github_slug }}'
-          DISCORD_INVITE='${{ steps.meta.outputs.discord_invite }}'
           {
-            echo "h1. Version $VERSION"
+            echo "## ${title}"
             echo ""
-            echo "[section,expanded=Changes]"
-            cat version_changelog.dtext
-            echo "[/section]"
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 版本号 | \`${FULL_VERSION}\` |"
+            echo "| 发布类型 | \`${RELEASE_TYPE}\` |"
+            echo "| 构建变体 | ${variant_label} |"
+            echo "| 提交 | \`${SHORT_SHA}\` |"
+            echo "| 产物 | \`${APK_FILE}\` (${APK_SIZE}) |"
+            echo "| SHA-256 | \`${APK_SHA256}\` |"
             echo ""
-            echo "[section,expanded=Download]"
-            echo "You can download the app in the [b]\"Playstore\":https://play.google.com/store/apps/details?id=$PACKAGE_NAME [/b]"
-            echo "or get your own copy from the [b]\"Github releases\":https://github.com/$GITHUB_SLUG/releases [/b]."
-            echo "[/section]"
+            echo "### 变更摘要"
             echo ""
-            echo "[section,expanded=Community]"
-            echo "If you have feature suggestions or bugs, join us on the \"discord server\":https://discord.gg/$DISCORD_INVITE "
-            echo "[/section]"
-            echo ""
-            echo "Regards."
-          } > body.dtext
+            if [ -n "$PREV_TAG" ]; then
+              echo "自 \`${PREV_TAG}\` 以来的提交："
+              echo ""
+            fi
+            echo "$commits"
+            if [ "$SIGNING_MODE" = "ephemeral-self-signed" ]; then
+              echo ""
+              echo "> ⚠️ 本次构建未配置签名密钥，使用临时自签名证书；覆盖安装前需先卸载旧版本。"
+            fi
+          } > release_notes.md
 
-      - name: post to e621 forum
+      - name: create GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ steps.meta.outputs.commit_sha }}
+          name: ${{ steps.notes.outputs.title }}
+          body_path: release_notes.md
+          prerelease: ${{ inputs.release_type == 'pre-release' }}
+          make_latest: ${{ inputs.release_type == 'release' && 'true' || 'false' }}
+          files: |
+            ${{ steps.package.outputs.apk_file }}
+            ${{ steps.package.outputs.sha_file }}
+
+      - name: write workflow summary
         env:
-          E621_FORUM_USER: ${{ secrets.E621_FORUM_USER }}
-          E621_FORUM_API_KEY: ${{ secrets.E621_FORUM_API_KEY }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          PAYLOAD=$(jq -n \
-            --arg body "$(cat body.dtext)" \
-            --argjson topic_id ${{ steps.meta.outputs.topic_id }} \
-            '{forum_post: {topic_id: $topic_id, body: $body}}')
-          curl -fsS -X POST 'https://e621.net/forum_posts.json' \
-            -u "$E621_FORUM_USER:$E621_FORUM_API_KEY" \
-            -H "User-Agent: e1547/${{ steps.meta.outputs.version }} (${{ steps.meta.outputs.developer }})" \
-            -H "Content-Type: application/json" \
-            -d "$PAYLOAD"
+          {
+            cat release_notes.md
+            if [ "$DRY_RUN" = "true" ]; then
+              echo ""
+              echo "> ℹ️ Dry run 模式：仅上传了 Actions Artifact，未创建 Tag 与 GitHub Release。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

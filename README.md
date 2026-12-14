@@ -82,7 +82,7 @@
 2. 克隆本仓库
 3. `flutter build apk --release`（或 `--target-platform android-arm64` 只出 arm64）
 
-CI 三道门禁：`dart format` → `flutter analyze` → `flutter test`；Android 构建走 GitHub Actions（`deployment.yml` 手动触发，`build_debug=true` 可出调试包）。
+CI 三道门禁：`dart format` → `flutter analyze` → `flutter test`；Android 构建与发布走 GitHub Actions（`deployment.yml` 手动触发，可选 `pre-release` / `release` 与 `v8a` / `debug`，默认 `pre-release` + `v8a`，版本号按 SemVer 随构建自动递增）。
 
 ## 致谢
 
