@@ -1,47 +1,47 @@
-name: Android Build & Release
+name: 安卓构建与发布
 
-# 手动触发：可选 pre-release / release 与 v8a / debug，默认 pre-release + v8a。
+# 手动触发：中文选择菜单，支持 预发布 / 正式发布 与 v8a 正式包 / debug 调试包，默认 预发布 + v8a 正式包。
 # 版本号按 SemVer 随构建自动递增（从 v21.2.1 起步），仅基于 Git Tag 管理，不回写分支提交。
 on:
   workflow_dispatch:
     inputs:
       release_type:
-        description: "发布类型（pre-release 预发布 / release 正式发布；默认 pre-release）"
+        description: "发布类型（默认：预发布）"
         required: true
         type: choice
-        default: "pre-release"
+        default: "预发布 (pre-release)"
         options:
-          - pre-release
-          - release
+          - "预发布 (pre-release)"
+          - "正式发布 (release)"
       build_type:
-        description: "构建变体（v8a = arm64-v8a 正式包，debug = arm64-v8a 调试包；默认 v8a）"
+        description: "构建变体（默认：v8a 正式包）"
         required: true
         type: choice
-        default: "v8a"
+        default: "v8a 正式包"
         options:
-          - v8a
-          - debug
+          - "v8a 正式包"
+          - "debug 调试包"
       version_bump:
-        description: "语义化版本递增级别（存在未转正 pre-release 时默认沿用当前目标版本）"
+        description: "版本号递增级别（存在未转正预发布时沿用当前目标版本）"
         required: true
         type: choice
-        default: "patch"
+        default: "修订号 (patch)"
         options:
-          - patch
-          - minor
-          - major
+          - "修订号 (patch)"
+          - "次版本 (minor)"
+          - "主版本 (major)"
       release_title:
-        description: "GitHub Release 标题（留空默认使用版本号标签）"
+        description: "发布标题（留空默认使用版本号标签）"
         required: false
         type: string
         default: ""
       ref:
-        description: "要构建的 ref（分支名、标签或提交哈希；留空默认当前分支）"
+        description: "构建分支 / 标签 / 提交（留空默认当前分支）"
         required: false
         type: string
         default: ""
       dry_run:
-        description: "试运行（仅构建并上传 Artifact，不创建 Tag 与 GitHub Release）"
+        description: "试运行（仅构建并上传产物，不创建标签与 GitHub Release）"
         required: false
         type: boolean
         default: false
@@ -56,32 +56,62 @@ concurrency:
 
 jobs:
   android-release:
-    name: Build & Publish Android (${{ inputs.release_type }} / ${{ inputs.build_type }})
+    name: 安卓构建与发布 (${{ inputs.release_type }} / ${{ inputs.build_type }})
     runs-on: ubuntu-latest
     steps:
-      - name: checkout repository
+      - name: 检出仓库
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref != '' && inputs.ref || github.ref }}
           fetch-depth: 0
           fetch-tags: true
 
-      - name: fetch tags and resolve commit
+      - name: 解析构建参数与同步标签
         id: meta
+        env:
+          INPUT_RELEASE_TYPE: ${{ inputs.release_type }}
+          INPUT_BUILD_TYPE: ${{ inputs.build_type }}
+          INPUT_VERSION_BUMP: ${{ inputs.version_bump }}
         run: |
+          START_EPOCH=$(date +%s)
+
+          case "$INPUT_RELEASE_TYPE" in
+            *pre-release*|*预发布*) release_type="pre-release" ;;
+            *release*|*正式发布*) release_type="release" ;;
+            *) echo "::error::未知的发布类型: $INPUT_RELEASE_TYPE"; exit 1 ;;
+          esac
+
+          case "$INPUT_BUILD_TYPE" in
+            *debug*|*调试*) build_type="debug" ;;
+            *v8a*|*正式*) build_type="v8a" ;;
+            *) echo "::error::未知的构建变体: $INPUT_BUILD_TYPE"; exit 1 ;;
+          esac
+
+          case "$INPUT_VERSION_BUMP" in
+            *major*|*主版本*) version_bump="major" ;;
+            *minor*|*次版本*) version_bump="minor" ;;
+            *patch*|*修订*) version_bump="patch" ;;
+            *) echo "::error::未知的版本递增级别: $INPUT_VERSION_BUMP"; exit 1 ;;
+          esac
+
           git fetch --tags --force origin
           COMMIT_SHA=$(git rev-parse HEAD)
           SHORT_SHA=$(git rev-parse --short HEAD)
+
           {
+            echo "start_epoch=$START_EPOCH"
+            echo "release_type=$release_type"
+            echo "build_type=$build_type"
+            echo "version_bump=$version_bump"
             echo "commit_sha=$COMMIT_SHA"
             echo "short_sha=$SHORT_SHA"
           } >> "$GITHUB_OUTPUT"
 
-      - name: compute next semantic version
+      - name: 计算语义化版本号
         id: version
         env:
-          RELEASE_TYPE: ${{ inputs.release_type }}
-          VERSION_BUMP: ${{ inputs.version_bump }}
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+          VERSION_BUMP: ${{ steps.meta.outputs.version_bump }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           python3 ./.github/workflows/next_version.py \
@@ -90,29 +120,29 @@ jobs:
             --run-number "$RUN_NUMBER" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: setup Java
+      - name: 配置 Java 环境
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: parse flutter version
+      - name: 解析 Flutter 版本
         run: |
           FLUTTER_VERSION=$(./.github/workflows/get_flutter_version.sh)
           echo "FLUTTER_VERSION=$FLUTTER_VERSION" >> "$GITHUB_ENV"
 
-      - name: setup flutter
+      - name: 配置 Flutter 环境
         uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
-      - name: get flutter dependencies
+      - name: 拉取 Flutter 依赖
         run: flutter pub get
 
-      - name: configure release signing keys
+      - name: 配置发布签名密钥
         id: signing
-        if: ${{ inputs.build_type == 'v8a' }}
+        if: ${{ steps.meta.outputs.build_type == 'v8a' }}
         env:
           KEYSTORE: ${{ secrets.KEYSTORE }}
           KEYCONFIG: ${{ secrets.KEYCONFIG }}
@@ -140,9 +170,9 @@ jobs:
             echo "mode=ephemeral-self-signed" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: build Android APK
+      - name: 构建 Android APK
         env:
-          BUILD_TYPE: ${{ inputs.build_type }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
           BUILD_NAME: ${{ steps.version.outputs.build_name }}
           BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
         run: |
@@ -158,10 +188,10 @@ jobs:
               --build-number="$BUILD_NUMBER"
           fi
 
-      - name: package and verify APK
+      - name: 打包并校验 APK
         id: package
         env:
-          BUILD_TYPE: ${{ inputs.build_type }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           if [ "$BUILD_TYPE" = "debug" ]; then
@@ -196,7 +226,7 @@ jobs:
             echo "apk_size=$apk_size"
           } >> "$GITHUB_OUTPUT"
 
-      - name: upload APK artifact
+      - name: 上传构建产物
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.package.outputs.artifact_name }}
@@ -205,16 +235,20 @@ jobs:
             ${{ steps.package.outputs.sha_file }}
           if-no-files-found: error
 
-      - name: prepare release notes
+      - name: 生成发布说明
         id: notes
         env:
           TAG: ${{ steps.version.outputs.tag }}
           FULL_VERSION: ${{ steps.version.outputs.full_version }}
-          RELEASE_TYPE: ${{ inputs.release_type }}
-          BUILD_TYPE: ${{ inputs.build_type }}
+          RELEASE_TYPE: ${{ steps.meta.outputs.release_type }}
+          RELEASE_TYPE_LABEL: ${{ inputs.release_type }}
+          BUILD_TYPE: ${{ steps.meta.outputs.build_type }}
+          BUILD_TYPE_LABEL: ${{ inputs.build_type }}
           RELEASE_TITLE: ${{ inputs.release_title }}
           PREV_TAG: ${{ steps.version.outputs.previous_tag }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          START_EPOCH: ${{ steps.meta.outputs.start_epoch }}
+          DRY_RUN: ${{ inputs.dry_run }}
           APK_FILE: ${{ steps.package.outputs.apk_file }}
           APK_SIZE: ${{ steps.package.outputs.apk_size }}
           APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
@@ -229,9 +263,31 @@ jobs:
           fi
           echo "title=$title" >> "$GITHUB_OUTPUT"
 
-          variant_label="arm64-v8a (Release)"
+          variant_label="arm64-v8a 正式包 (v8a)"
           if [ "$BUILD_TYPE" = "debug" ]; then
-            variant_label="arm64-v8a (Debug，包名后缀 .debug，可与正式版共存)"
+            variant_label="arm64-v8a 调试包 (debug，包名后缀 .debug，可与正式版共存)"
+          fi
+
+          build_time=$(python3 -c "from datetime import datetime, timezone, timedelta; print(datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M:%S (UTC+8)'))")
+          end_epoch=$(date +%s)
+          elapsed=$((end_epoch - START_EPOCH))
+          if [ "$elapsed" -ge 60 ]; then
+            build_duration="$((elapsed / 60))m $((elapsed % 60))s"
+          else
+            build_duration="${elapsed}s"
+          fi
+
+          workflow_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          compare_target="$TAG"
+          if [ "$DRY_RUN" = "true" ]; then
+            compare_target="$SHORT_SHA"
+          fi
+
+          if [ -n "$PREV_TAG" ]; then
+            full_changelog_url=$(COMPARE_TARGET="$compare_target" python3 -c "import os, urllib.parse; base = os.environ['GITHUB_SERVER_URL'] + '/' + os.environ['GITHUB_REPOSITORY']; print(base + '/compare/' + urllib.parse.quote(os.environ['PREV_TAG'], safe='.-_~') + '...' + urllib.parse.quote(os.environ['COMPARE_TARGET'], safe='.-_~'))")
+          else
+            full_changelog_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commits/${compare_target}"
           fi
 
           commits=""
@@ -248,9 +304,10 @@ jobs:
             echo "| 项目 | 值 |"
             echo "| --- | --- |"
             echo "| 版本号 | \`${FULL_VERSION}\` |"
-            echo "| 发布类型 | \`${RELEASE_TYPE}\` |"
+            echo "| 发布类型 | ${RELEASE_TYPE_LABEL} |"
             echo "| 构建变体 | ${variant_label} |"
             echo "| 提交 | \`${SHORT_SHA}\` |"
+            echo "| 构建时间 | ${build_time}（耗时 ${build_duration}） |"
             echo "| 产物 | \`${APK_FILE}\` (${APK_SIZE}) |"
             echo "| SHA-256 | \`${APK_SHA256}\` |"
             echo ""
@@ -265,9 +322,15 @@ jobs:
               echo ""
               echo "> ⚠️ 本次构建未配置签名密钥，使用临时自签名证书；覆盖安装前需先卸载旧版本。"
             fi
+            echo ""
+            echo "---"
+            echo ""
+            echo "- **Workflow Run**: ${workflow_run_url}"
+            echo "- **Full Changelog**: ${full_changelog_url}"
+            echo "- **构建时间**：${build_time}（耗时 ${build_duration}）"
           } > release_notes.md
 
-      - name: create GitHub Release
+      - name: 发布 GitHub Release
         if: ${{ !inputs.dry_run }}
         uses: softprops/action-gh-release@v3
         with:
@@ -276,13 +339,13 @@ jobs:
           target_commitish: ${{ steps.meta.outputs.commit_sha }}
           name: ${{ steps.notes.outputs.title }}
           body_path: release_notes.md
-          prerelease: ${{ inputs.release_type == 'pre-release' }}
-          make_latest: ${{ inputs.release_type == 'release' && 'true' || 'false' }}
+          prerelease: ${{ steps.meta.outputs.release_type == 'pre-release' }}
+          make_latest: ${{ steps.meta.outputs.release_type == 'release' && 'true' || 'false' }}
           files: |
             ${{ steps.package.outputs.apk_file }}
             ${{ steps.package.outputs.sha_file }}
 
-      - name: write workflow summary
+      - name: 写入运行摘要
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
