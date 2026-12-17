@@ -5,6 +5,7 @@ import 'package:e1547/post/post.dart';
 import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:e1547/tag/tag.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 extension PostTagging on PostSummary {
@@ -104,16 +105,18 @@ extension PostDenying on PostSummary {
       getDeniers(denylist).iterator.moveNext();
 
   Iterable<String> getDeniers(List<String> denylist) sync* {
+    final Set<String> seen = {};
     for (String line in denylist) {
       line = line.trim().toLowerCase();
       if (line.isEmpty || line.startsWith('#')) continue;
 
       line = line.replaceFirst(RegExp(r' #.*$'), '').trim();
-      if (line.isEmpty) continue;
+      if (line.isEmpty || !seen.add(line)) continue;
 
       bool pass = true;
       bool isOptional = false;
       bool hasOptional = false;
+      bool hasTags = false;
 
       for (String tag in line.split(' ')) {
         if (tag.isEmpty) continue;
@@ -129,6 +132,7 @@ extension PostDenying on PostSummary {
         }
 
         if (tag.isEmpty) continue;
+        hasTags = true;
 
         bool matches = hasTag(tag);
 
@@ -153,7 +157,7 @@ extension PostDenying on PostSummary {
         pass = hasOptional;
       }
 
-      if (!pass) continue;
+      if (!pass || !hasTags) continue;
 
       yield line;
     }
@@ -177,6 +181,10 @@ extension PostTyping on PostSummary {
         return PostType.image;
     }
   }
+}
+
+extension PostShaping on PostSummary {
+  double get aspectRatio => width > 0 && height > 0 ? width / height : 1;
 }
 
 extension PostVideoPlaying on Post {
@@ -216,6 +224,11 @@ extension PostVideoPlaying on Post {
 }
 
 extension PostDownloading on Post {
+  String? get downloadUrl => switch (defaultTargetPlatform) {
+    TargetPlatform.iOS => mp4 ?? file,
+    _ => file,
+  };
+
   String get downloadFileName {
     final String file = '$id.$ext';
     final List<String> artists = filterArtists(tags['artist'] ?? const []);

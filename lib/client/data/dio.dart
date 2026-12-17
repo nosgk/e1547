@@ -26,7 +26,7 @@ Dio createDefaultDio(
       connectTimeout: connectTimeout ?? const Duration(seconds: 30),
     ),
   );
-  dio.httpClientAdapter = NativeAdapter();
+  dio.httpClientAdapter = DrainingAdapter(NativeAdapter());
   dio.interceptors.add(NewlineReplaceInterceptor());
   dio.interceptors.add(LoggingDioInterceptor());
   dio.interceptors.add(E621RetryInterceptor(dio));

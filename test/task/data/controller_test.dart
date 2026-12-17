@@ -118,11 +118,11 @@ void main() {
     ]);
     final Post? favorited = await cachedAfter(
       1000,
-      (e) => e.isFavorited && env.fake.state.favorites.isNotEmpty,
+      (e) => e.isFavorited && e.favCount == 4057,
     );
 
     expect(favorited?.isFavorited, isTrue);
-    expect(favorited?.favCount, 4);
+    expect(favorited?.favCount, 4057);
     expect(env.fake.state.favorites, {1000});
 
     await tasks.enqueueAll([
@@ -130,11 +130,11 @@ void main() {
     ]);
     final Post? unfavorited = await cachedAfter(
       1000,
-      (e) => !e.isFavorited && env.fake.state.favorites.isEmpty,
+      (e) => !e.isFavorited && e.favCount == 4056,
     );
 
     expect(unfavorited?.isFavorited, isFalse);
-    expect(unfavorited?.favCount, 3);
+    expect(unfavorited?.favCount, 4056);
     expect(env.fake.state.favorites, isEmpty);
   });
 
@@ -145,10 +145,10 @@ void main() {
     await tasks.enqueueAll([
       const TaskRequest(action: TaskAction.favorite, postId: 1000),
     ]);
-    final Post? voted = await cachedAfter(1000, (e) => e.vote == 1);
+    final Post? voted = await cachedAfter(1000, (e) => e.score == 7705);
 
     expect(voted?.vote, 1);
-    expect(voted?.score, 6);
+    expect(voted?.score, 7705);
   });
 
   test('queues a favorite that reverses the one queued before it', () async {
@@ -288,6 +288,27 @@ void main() {
           database: env.sqlite,
         ).length(actions: {TaskAction.download}),
         1,
+      );
+    });
+
+    test('a failed task is removed only once its retry is queued', () async {
+      final Task failed = (await tasks.enqueueAll([download(1)])).single;
+      await until(() => downloads.transfers.length == 1);
+      downloads.fail(urlOf(1));
+      await until(() => !tasks.isRunning(failed.id));
+      await env.sqlite.customStatement(
+        'CREATE TRIGGER refuse_tasks BEFORE INSERT ON tasks_table '
+        "BEGIN SELECT RAISE(ABORT, 'refused'); END",
+      );
+      addTearDown(
+        () => env.sqlite.customStatement('DROP TRIGGER refuse_tasks'),
+      );
+
+      await expectLater(tasks.retryAll([failed.id]), throwsA(anything));
+
+      expect(
+        (await TaskRepository(database: env.sqlite).get(failed.id)).id,
+        failed.id,
       );
     });
 

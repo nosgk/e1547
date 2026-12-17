@@ -69,6 +69,19 @@ void main() {
       expect(post.isDeniedBy(['', '   ']), false);
     });
 
+    test('a line made only of prefixes is ignored', () {
+      final post = samplePost(
+        tags: {
+          'general': ['cat'],
+        },
+      );
+      expect(post.isDeniedBy(['-']), false);
+      expect(post.isDeniedBy(['~']), false);
+      expect(post.isDeniedBy(['-~ ~']), false);
+      expect(post.isDeniedBy(['- cat']), true);
+      expect(post.isDeniedBy(['cat ~']), true);
+    });
+
     test('surrounding whitespace does not matter', () {
       final post = samplePost(
         tags: {
@@ -116,6 +129,15 @@ void main() {
         },
       );
       expect(post.getDeniers(['dog', 'bird']), isEmpty);
+    });
+
+    test('reports a repeated line once', () {
+      final post = samplePost(
+        tags: {
+          'general': ['cat'],
+        },
+      );
+      expect(post.getDeniers(['cat', ' Cat # again', 'cat']), ['cat']);
     });
 
     test('reports the line without its comment', () {

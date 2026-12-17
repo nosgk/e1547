@@ -14,6 +14,11 @@ jobs:
     steps:
       - name: setup actions
         uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            /*
+            !/landing/
+          sparse-checkout-cone-mode: false
 
       - name: parse flutter version
         run: |
