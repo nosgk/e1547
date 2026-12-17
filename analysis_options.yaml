@@ -171,6 +171,8 @@ analyzer:
   exclude:
     - build/**
     - plan/**
+    - Temp/**
+    - landing/**
     - lib/**.freezed.dart
     - lib/**.g.dart
     - android/**

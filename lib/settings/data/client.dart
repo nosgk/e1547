@@ -67,7 +67,7 @@ class AppInfoClient {
   ///
   /// This is because we give the store a chance to automatically update the app.
   Future<List<AppVersion>> getNewVersions({bool beta = false}) async {
-    List<AppVersion> versions = await getVersions();
+    List<AppVersion> versions = List.of(await getVersions());
     AppVersion current = AppVersion(
       version: AppVersion.parseVersion('${info.version}+${info.buildNumber}'),
     );
