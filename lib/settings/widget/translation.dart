@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:e1547/settings/settings.dart';
 import 'package:e1547/settings/widget/translation_advanced.dart';
 import 'package:e1547/shared/shared.dart';
+import 'package:e1547/tag/tag.dart';
 import 'package:e1547/translate/translate.dart';
 import 'package:flutter/material.dart';
 
@@ -43,6 +46,33 @@ class _TranslationSettingsPageState extends State<TranslationSettingsPage> {
                 value: value,
                 onChanged: (value) =>
                     context.read<Settings>().translateAuto.value = value,
+              ),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: context.read<Settings>().tagDictionaryEnabled,
+              builder: (context, value, child) => AnimatedBuilder(
+                animation: TagDictionary.instance,
+                builder: (context, child) {
+                  final int count = TagDictionary.instance.count;
+                  return SwitchListTile(
+                    title: Text('Offline tag dictionary'.tr),
+                    subtitle: Text(
+                      count > 0
+                          ? 'Built-in Chinese tag meanings ({count} entries)'
+                                .trArgs({'count': '$count'})
+                          : 'Built-in Chinese tag meanings and search'.tr,
+                    ),
+                    secondary: const Icon(Icons.menu_book_outlined),
+                    value: value,
+                    onChanged: (enabled) {
+                      context.read<Settings>().tagDictionaryEnabled.value =
+                          enabled;
+                      if (enabled) {
+                        unawaited(TagDictionary.instance.ensureLoaded());
+                      }
+                    },
+                  );
+                },
               ),
             ),
             ValueListenableBuilder<bool>(

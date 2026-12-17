@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:e1547/app/app.dart';
 import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
+import 'package:e1547/tag/tag.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +35,9 @@ class AppInitState extends State<AppInit> {
     await DateFormatting.ensureInitialized();
     final settings = await Settings.getInstance();
     await I18n.instance.load(overrideZh: settings.language.value);
+    if (I18n.instance.enabled || settings.tagDictionaryEnabled.value) {
+      unawaited(TagDictionary.instance.ensureLoaded());
+    }
     await initializeAppInfo();
     final logs = await initializeLogger();
     final storage = await initializeAppStorage();

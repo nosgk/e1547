@@ -226,10 +226,36 @@ class PrimaryFilter extends StatelessWidget {
                       );
                     }
 
+                    final ThemeData materialTheme = Theme.of(context);
+                    final OutlineInputBorder primaryBorder = OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(
+                        color: materialTheme.dividerColor.withValues(
+                          alpha: 0.5,
+                        ),
+                      ),
+                    );
                     theme = theme.copyWith(
                       primary: true,
                       decoration: theme.decoration.copyWith(
-                        border: const UnderlineInputBorder(),
+                        filled: true,
+                        fillColor: materialTheme
+                            .colorScheme
+                            .surfaceContainerHighest
+                            .withValues(alpha: 0.45),
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        border: primaryBorder,
+                        enabledBorder: primaryBorder,
+                        focusedBorder: primaryBorder.copyWith(
+                          borderSide: BorderSide(
+                            color: materialTheme.colorScheme.primary,
+                            width: 1.5,
+                          ),
+                        ),
                         prefixIcon: hasChildren
                             ? ExpandableButton(child: ExpandableIcon())
                             : null,

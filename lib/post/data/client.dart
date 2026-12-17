@@ -15,12 +15,16 @@ class PostClient {
     required this.pools,
     required this.traits,
     required this.identity,
+    this.recommendationSeeds,
+    this.recommendationsEnabled,
   });
 
   final Dio dio;
   final PoolClient pools;
   final ValueNotifier<Traits> traits;
   final Identity identity;
+  final Future<List<RecommendationSeed>> Function()? recommendationSeeds;
+  final bool Function()? recommendationsEnabled;
 
   Future<Post> get({required int id, CancelToken? cancelToken}) => dio
       .get(

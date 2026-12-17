@@ -7,11 +7,13 @@ class RouterDrawerDestination {
     required this.path,
     required this.builder,
     this.unique = false,
+    this.tab = false,
   });
 
   final String path;
   final WidgetBuilder builder;
   final bool unique;
+  final bool tab;
 }
 
 /// Names of the drawer destination groups, in display order.
@@ -33,6 +35,7 @@ class NamedRouterDrawerDestination<T extends Widget>
     required super.path,
     required T Function(BuildContext context) builder,
     super.unique,
+    super.tab,
   }) : super(builder: builder);
 
   final String name;
@@ -56,10 +59,12 @@ class RouterDrawerController extends ChangeNotifier {
 
   String? get drawerSelection => _drawerSelection;
 
-  void setDrawerSelection<T extends Widget>() {
+  void setDrawerSelection<T extends Widget>({String? routeName}) {
     final targets = destinations.whereType<NamedRouterDrawerDestination<T>>();
-    NamedRouterDrawerDestination? target = targets.firstOrNull;
-    if (target != null && _drawerSelection != target.path) {
+    final NamedRouterDrawerDestination? target =
+        targets.firstWhereOrNull((e) => e.unique) ?? targets.firstOrNull;
+    if (target == null || routeName != target.path) return;
+    if (_drawerSelection != target.path) {
       _drawerSelection = target.path;
       WidgetsBinding.instance.addPostFrameCallback((_) => notifyListeners());
     }
@@ -82,7 +87,7 @@ class NavigationProvider
        );
 }
 
-class RouterDrawer extends StatelessWidget {
+class RouterDrawer extends StatefulWidget {
   const RouterDrawer({super.key});
 
   /// Display labels of the drawer sections, keyed by the destination
@@ -93,6 +98,19 @@ class RouterDrawer extends StatelessWidget {
     kDrawerCollectionsGroup: 'Collections',
     kDrawerSettingsGroup: 'Manage',
   };
+
+  @override
+  State<RouterDrawer> createState() => _RouterDrawerState();
+}
+
+class _RouterDrawerState extends State<RouterDrawer> {
+  final ScrollController scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
 
   List<NamedRouterDrawerDestination> getDrawerDestinations(
     List<RouterDrawerDestination> destinations,
@@ -107,6 +125,8 @@ class RouterDrawer extends StatelessWidget {
   Widget build(BuildContext context) {
     final RouterDrawerController controller = context
         .watch<RouterDrawerController>();
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colorScheme = theme.colorScheme;
 
     List<Widget> children = [];
     if (controller.drawerHeader != null) {
@@ -118,6 +138,7 @@ class RouterDrawer extends StatelessWidget {
     );
 
     String? currentGroup;
+    bool hasRenderedItem = false;
 
     for (final destination in destinations) {
       if (!(destination.visible?.call(context) ?? true)) {
@@ -125,47 +146,79 @@ class RouterDrawer extends StatelessWidget {
       }
       if (destination.group != currentGroup) {
         currentGroup = destination.group;
-        final label = groupLabels[currentGroup];
-        if (children.isNotEmpty) children.add(const SizedBox(height: 6));
+        final label = RouterDrawer.groupLabels[currentGroup];
+        if (hasRenderedItem) {
+          children.add(
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Divider(height: 1),
+            ),
+          );
+        }
         if (label != null) {
           children.add(_DrawerGroupLabel(title: label.tr));
         }
       }
+      hasRenderedItem = true;
+      final bool isSelected =
+          destination.unique && destination.path == controller.drawerSelection;
       children.add(
-        ListTile(
-          enabled: destination.enabled?.call(context) ?? true,
-          selected:
-              destination.unique &&
-              destination.path == controller.drawerSelection,
-          title: Text(destination.name.tr),
-          leading: destination.icon,
-          onTap: destination.unique
-              ? () => Navigator.of(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 1),
+          child: ListTile(
+            enabled: destination.enabled?.call(context) ?? true,
+            selected: isSelected,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            horizontalTitleGap: 14,
+            title: Text(
+              destination.name.tr,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: isSelected
+                  ? const TextStyle(fontWeight: FontWeight.w600)
+                  : null,
+            ),
+            leading: destination.icon,
+            onTap: () {
+              final String? currentRoute = ModalRoute.of(
+                context,
+              )?.settings.name;
+              if (currentRoute == destination.path) {
+                Scaffold.maybeOf(context)?.closeDrawer();
+                return;
+              }
+              if (destination.tab || destination.unique) {
+                Scaffold.maybeOf(context)?.closeDrawer();
+                Navigator.of(
                   context,
-                ).pushNamedAndRemoveUntil(destination.path, (_) => false)
-              : () {
-                  Scaffold.maybeOf(context)?.closeDrawer();
-                  Navigator.of(context).pushNamed(destination.path);
-                },
+                ).pushNamedAndRemoveUntil(destination.path, (_) => false);
+              } else {
+                Scaffold.maybeOf(context)?.closeDrawer();
+                Navigator.of(context).pushNamed(destination.path);
+              }
+            },
+          ),
         ),
       );
     }
-    children.add(const SizedBox(height: 8));
+    children.add(const SizedBox(height: 12));
 
     return Drawer(
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(20)),
+      ),
       child: PrimaryScrollController(
-        controller: ScrollController(),
+        controller: scrollController,
         child: SafeArea(
           child: ListTileTheme(
             data: ListTileThemeData(
               shape: const StadiumBorder(),
-              selectedTileColor: Theme.of(
-                context,
-              ).colorScheme.secondaryContainer,
-              selectedColor: Theme.of(context).colorScheme.onSecondaryContainer,
+              selectedTileColor: colorScheme.secondaryContainer,
+              selectedColor: colorScheme.onSecondaryContainer,
+              iconColor: dimTextColor(context, 0.8),
             ),
             child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12),
               children: children,
             ),
           ),
@@ -202,7 +255,9 @@ mixin RouterDrawerEntryWidget<T extends StatefulWidget> on State<T> {
     // isCurrent (not isFirst): pages of non-unique destinations are pushed
     // on top of the stack and must still light up their drawer entry.
     if (ModalRoute.of(context)!.isCurrent) {
-      context.watch<RouterDrawerController?>()?.setDrawerSelection<T>();
+      context.watch<RouterDrawerController?>()?.setDrawerSelection<T>(
+        routeName: ModalRoute.of(context)?.settings.name,
+      );
     }
   }
 }
@@ -221,8 +276,10 @@ class _RouterDrawerEntryState<T extends Widget>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (ModalRoute.of(context)!.isFirst) {
-      context.watch<RouterDrawerController?>()?.setDrawerSelection<T>();
+    if (ModalRoute.of(context)!.isCurrent) {
+      context.watch<RouterDrawerController?>()?.setDrawerSelection<T>(
+        routeName: ModalRoute.of(context)?.settings.name,
+      );
     }
   }
 

@@ -55,6 +55,8 @@ class AutocompleteTextField<T> extends StatelessWidget {
       controller: controller,
       focusNode: focusNode,
       direction: direction,
+      debounceDuration: const Duration(milliseconds: 220),
+      constraints: const BoxConstraints(maxHeight: 280),
       hideOnEmpty: true,
       hideOnSelect: false,
       builder: (context, controller, focusNode) => TextField(
@@ -73,9 +75,16 @@ class AutocompleteTextField<T> extends StatelessWidget {
         maxLines: maxLines,
       ),
       decorationBuilder: (context, child) {
+        final ThemeData theme = Theme.of(context);
         Widget result = Card(
           margin: EdgeInsets.zero,
-          color: Theme.of(context).colorScheme.surface,
+          clipBehavior: Clip.antiAlias,
+          elevation: 4,
+          color: theme.colorScheme.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: theme.dividerColor.withValues(alpha: 0.5)),
+          ),
           child: child,
         );
 

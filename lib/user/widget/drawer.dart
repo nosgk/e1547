@@ -8,10 +8,23 @@ class UserDrawerHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
     return Consumer<Client>(
-      builder: (context, client, child) => const Padding(
-        padding: EdgeInsets.fromLTRB(10, 12, 10, 4),
-        child: Center(child: CurrentIdentityTile()),
+      builder: (context, client, child) => Padding(
+        padding: const EdgeInsets.fromLTRB(2, 12, 2, 8),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: theme.cardColor,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: theme.dividerColor.withValues(alpha: 0.6),
+            ),
+          ),
+          child: const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            child: CurrentIdentityTile(),
+          ),
+        ),
       ),
     );
   }

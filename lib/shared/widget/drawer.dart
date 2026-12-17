@@ -48,19 +48,52 @@ class ContextDrawer extends StatelessWidget {
 }
 
 class ContextDrawerButton extends StatelessWidget {
-  const ContextDrawerButton({super.key, this.icon, this.tooltip});
+  const ContextDrawerButton({super.key, this.icon, this.tooltip, this.count});
 
   static String get defaultTooltip => 'Filter'.tr;
 
   final IconData? icon;
   final String? tooltip;
 
+  /// Optional count of noteworthy items inside the drawer (e.g. blacklisted
+  /// posts on the current page). When above zero, the icon highlights and
+  /// displays a small dot badge.
+  final int? count;
+
   @override
   Widget build(BuildContext context) {
     if (!Scaffold.of(context).hasEndDrawer) return const SizedBox();
+    final bool active = (count ?? 0) > 0;
     return IconButton(
       tooltip: tooltip ?? defaultTooltip,
-      icon: Icon(icon ?? Icons.tune),
+      icon: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Icon(
+            icon ?? Icons.tune,
+            color: active ? Theme.of(context).colorScheme.primary : null,
+          ),
+          if (active)
+            Positioned(
+              top: -1,
+              right: -1,
+              child: Container(
+                key: const Key('ContextDrawerButton/Badge'),
+                height: 9,
+                width: 9,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Theme.of(context).colorScheme.error,
+                  border: Border.fromBorderSide(
+                    BorderSide(
+                      color: Theme.of(context).scaffoldBackgroundColor,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
       onPressed: () => Scaffold.of(context).openEndDrawer(),
     );
   }

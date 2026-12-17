@@ -15,6 +15,7 @@ enum PostOrder {
   comment('comment_count'),
   hot('hot'),
   rank('rank'),
+  recommended('recommended'),
   random('random');
 
   const PostOrder(this.value);
@@ -88,6 +89,7 @@ abstract class PostParams with _$PostParams {
           PostOrder.comment => 'Comments'.tr,
           PostOrder.hot => 'Hot'.tr,
           PostOrder.rank => 'Rank'.tr,
+          PostOrder.recommended => 'For you'.tr,
           PostOrder.random => 'Random'.tr,
         },
         undefinedOption: EnumFilterNullTagValue(name: 'Default'.tr),

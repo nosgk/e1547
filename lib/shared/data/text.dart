@@ -6,7 +6,15 @@ class LowercaseTextInputFormatter extends TextInputFormatter {
   TextEditingValue formatEditUpdate(
     TextEditingValue oldValue,
     TextEditingValue newValue,
-  ) => newValue.copyWith(text: newValue.text.toLowerCase());
+  ) {
+    // Do not rewrite the text while a CJK IME is composing; doing so can
+    // interrupt pinyin/kana input on mobile and desktop.
+    if (newValue.composing.isValid && !newValue.composing.isCollapsed) {
+      return newValue;
+    }
+    final String lower = newValue.text.toLowerCase();
+    return lower == newValue.text ? newValue : newValue.copyWith(text: lower);
+  }
 }
 
 extension TextEditingSelectionMovement on TextEditingController {

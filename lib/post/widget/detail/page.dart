@@ -23,6 +23,7 @@ class PostDetail extends StatefulWidget {
 
 class _PostDetailState extends State<PostDetail> {
   late final ValueNotifier<bool> _tagTranslation;
+  final PostVideoQualityController _videoQuality = PostVideoQualityController();
 
   @override
   void initState() {
@@ -35,8 +36,17 @@ class _PostDetailState extends State<PostDetail> {
   }
 
   @override
+  void didUpdateWidget(covariant PostDetail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.post.id != widget.post.id) {
+      _videoQuality.value = null;
+    }
+  }
+
+  @override
   void dispose() {
     _tagTranslation.dispose();
+    _videoQuality.dispose();
     super.dispose();
   }
 
@@ -81,7 +91,8 @@ class _PostDetailState extends State<PostDetail> {
                 } else {
                   Navigator.of(context).push(
                     DismissRoute<void>(
-                      builder: (context) => PostFullscreen(post: post),
+                      builder: (context) =>
+                          PostFullscreen(post: post, quality: _videoQuality),
                     ),
                   );
                 }
@@ -130,106 +141,112 @@ class _PostDetailState extends State<PostDetail> {
   Widget build(BuildContext context) {
     return TagTranslationScope(
       enabled: _tagTranslation,
-      child: PostVideoRoute(
-        post: post,
-        child: PostHistoryConnector(
+      child: PostVideoQualityScope(
+        postId: post.id,
+        controller: _videoQuality,
+        child: PostVideoRoute(
           post: post,
-          child: ScrollToDismiss(
-            child: Scaffold(
-              backgroundColor: Colors.transparent,
-              extendBodyBehindAppBar: true,
-              appBar: PostDetailAppBar(post: post),
-              body: MediaQuery.removeViewInsets(
-                context: context,
-                removeTop: true,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    DismissFade(
-                      child: Skeleton.keep(
-                        child: ColoredBox(
-                          color: Theme.of(context).scaffoldBackgroundColor,
+          child: PostHistoryConnector(
+            post: post,
+            child: ScrollToDismiss(
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                extendBodyBehindAppBar: true,
+                appBar: PostDetailAppBar(post: post),
+                body: MediaQuery.removeViewInsets(
+                  context: context,
+                  removeTop: true,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      DismissFade(
+                        child: Skeleton.keep(
+                          child: ColoredBox(
+                            color: Theme.of(context).scaffoldBackgroundColor,
+                          ),
                         ),
                       ),
-                    ),
-                    Builder(
-                      builder: (context) {
-                        final size = MediaQuery.sizeOf(context);
-                        if (size.width < 1000) {
-                          return ListView(
-                            primary: true,
-                            padding: EdgeInsets.only(
-                              top: MediaQuery.of(context).padding.top,
-                              bottom: kBottomNavigationBarHeight + 24,
-                            ),
-                            children: [
-                              SkeletonIgnore(child: image(context, size)),
-                              SkeletonIgnore(
-                                child: DismissFade(child: upperBody(context)),
+                      Builder(
+                        builder: (context) {
+                          final size = MediaQuery.sizeOf(context);
+                          if (size.width < 1000) {
+                            return ListView(
+                              primary: true,
+                              padding: EdgeInsets.only(
+                                top: MediaQuery.of(context).padding.top,
+                                bottom: kBottomNavigationBarHeight + 24,
                               ),
-                              SkeletonIgnore(
-                                child: DismissFade(child: middleBody(context)),
-                              ),
-                              SkeletonIgnore(
-                                child: DismissFade(child: lowerBody(context)),
-                              ),
-                            ],
-                          );
-                        } else {
-                          double sideBarWidth;
-                          if (size.width > 1400) {
-                            sideBarWidth = 404;
+                              children: [
+                                SkeletonIgnore(child: image(context, size)),
+                                SkeletonIgnore(
+                                  child: DismissFade(child: upperBody(context)),
+                                ),
+                                SkeletonIgnore(
+                                  child: DismissFade(
+                                    child: middleBody(context),
+                                  ),
+                                ),
+                                SkeletonIgnore(
+                                  child: DismissFade(child: lowerBody(context)),
+                                ),
+                              ],
+                            );
                           } else {
-                            sideBarWidth = 304;
-                          }
-                          return CustomScrollView(
-                            primary: true,
-                            slivers: [
-                              SliverSkeletonIgnore(
-                                sliver: SliverCrossAxisGroup(
-                                  slivers: [
-                                    SliverMainAxisGroup(
-                                      slivers: [
-                                        SliverToBoxAdapter(
-                                          child: Column(
-                                            children: [
-                                              image(context, size),
-                                              DismissFade(
-                                                child: upperBody(context),
-                                              ),
-                                            ],
+                            double sideBarWidth;
+                            if (size.width > 1400) {
+                              sideBarWidth = 404;
+                            } else {
+                              sideBarWidth = 304;
+                            }
+                            return CustomScrollView(
+                              primary: true,
+                              slivers: [
+                                SliverSkeletonIgnore(
+                                  sliver: SliverCrossAxisGroup(
+                                    slivers: [
+                                      SliverMainAxisGroup(
+                                        slivers: [
+                                          SliverToBoxAdapter(
+                                            child: Column(
+                                              children: [
+                                                image(context, size),
+                                                DismissFade(
+                                                  child: upperBody(context),
+                                                ),
+                                              ],
+                                            ),
                                           ),
-                                        ),
-                                        DismissSliverFade(
-                                          sliver: SliverPostCommentSection(
-                                            postId: post.id,
+                                          DismissSliverFade(
+                                            sliver: SliverPostCommentSection(
+                                              postId: post.id,
+                                            ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                    SliverConstrainedCrossAxis(
-                                      maxExtent: sideBarWidth,
-                                      sliver: SliverToBoxAdapter(
-                                        child: DismissFade(
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              const SizedBox(height: 56),
-                                              lowerBody(context),
-                                            ],
+                                        ],
+                                      ),
+                                      SliverConstrainedCrossAxis(
+                                        maxExtent: sideBarWidth,
+                                        sliver: SliverToBoxAdapter(
+                                          child: DismissFade(
+                                            child: Column(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const SizedBox(height: 56),
+                                                lowerBody(context),
+                                              ],
+                                            ),
                                           ),
                                         ),
                                       ),
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
-                          );
-                        }
-                      },
-                    ),
-                  ],
+                              ],
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

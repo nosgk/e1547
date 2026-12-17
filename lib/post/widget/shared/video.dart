@@ -111,9 +111,10 @@ class VideoButton extends StatelessWidget {
 }
 
 class VideoBar extends StatefulWidget {
-  const VideoBar({super.key, required this.player});
+  const VideoBar({super.key, required this.player, this.post});
 
   final VideoPlayer player;
+  final Post? post;
 
   @override
   State<VideoBar> createState() => _VideoBarState();
@@ -278,6 +279,8 @@ class _VideoBarState extends State<VideoBar> {
                   icon: const Icon(Icons.photo_camera_outlined),
                   onPressed: _saveFrame,
                 ),
+                if (widget.post?.hasVideoQualities ?? false)
+                  VideoQualityButton(post: widget.post!),
               ],
             ),
           ],
@@ -291,9 +294,10 @@ class _VideoBarState extends State<VideoBar> {
 /// a draggable progress slider with elapsed and total time. Lives at the
 /// bottom edge of the video so it does not fight the center play button.
 class InlineVideoBar extends StatefulWidget {
-  const InlineVideoBar({super.key, required this.player});
+  const InlineVideoBar({super.key, required this.player, this.post});
 
   final VideoPlayer player;
+  final Post? post;
 
   @override
   State<InlineVideoBar> createState() => _InlineVideoBarState();
@@ -395,6 +399,12 @@ class _InlineVideoBarState extends State<InlineVideoBar> {
                 icon: const Icon(Icons.skip_next),
                 onPressed: () => stepVideoFrame(widget.player, 1),
               ),
+              if (widget.post?.hasVideoQualities ?? false)
+                VideoQualityButton(
+                  post: widget.post!,
+                  iconSize: 18,
+                  color: Colors.white.withValues(alpha: 0.9),
+                ),
             ],
           ),
           SizedBox(
@@ -715,6 +725,7 @@ class PostVideoRoute extends StatefulWidget {
 class PostVideoRouteState extends State<PostVideoRoute> {
   VideoPlayer? player;
   VideoService? _videos;
+  int? _leasedPostId;
   bool _wasPlaying = false;
   bool _keepPlaying = false;
 
@@ -733,14 +744,34 @@ class PostVideoRouteState extends State<PostVideoRoute> {
   }
 
   void _lease() {
-    VideoPlayer? next = widget.post.getVideo(context);
-    if (next == player) return;
-    if (player case VideoPlayer previous) {
+    final VideoPlayer? previous = player;
+    final String? targetUrl = widget.post.resolvedVideoUrl(context);
+    final bool qualitySwitch =
+        previous != null &&
+        _leasedPostId == widget.post.id &&
+        targetUrl != null &&
+        previous.media != targetUrl;
+    final Duration? seekTo =
+        qualitySwitch && previous.state.position > Duration.zero
+        ? previous.state.position
+        : null;
+    final bool resume = qualitySwitch && previous.state.playing;
+    final VideoPlayer? next = widget.post.getVideo(
+      context,
+      seekTo: seekTo,
+      resume: resume,
+    );
+    if (next == previous) {
+      _leasedPostId = next != null ? widget.post.id : null;
+      return;
+    }
+    if (previous != null) {
       if (!_keepPlaying) previous.pause();
       _keepPlaying = false;
       _videos?.release(previous);
     }
     player = next;
+    _leasedPostId = next != null ? widget.post.id : null;
     _wasPlaying = false;
     if (next != null) {
       _videos = context.read<VideoService>();
@@ -809,4 +840,162 @@ class PostVideoWidget extends StatelessWidget {
       },
     );
   }
+}
+
+/// Provides a per-post [PostVideoQualityController] and reactive
+/// [PostVideoQuality] override above [PostVideoRoute].
+class PostVideoQualityScope extends StatefulWidget {
+  const PostVideoQualityScope({
+    super.key,
+    required this.postId,
+    required this.child,
+    this.controller,
+  });
+
+  final int postId;
+  final PostVideoQualityController? controller;
+  final Widget child;
+
+  @override
+  State<PostVideoQualityScope> createState() => _PostVideoQualityScopeState();
+}
+
+class _PostVideoQualityScopeState extends State<PostVideoQualityScope> {
+  PostVideoQualityController? _owned;
+
+  PostVideoQualityController get _controller => widget.controller ?? _owned!;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.controller == null) {
+      _owned = PostVideoQualityController();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PostVideoQualityScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      _owned?.dispose();
+      _owned = widget.controller == null ? PostVideoQualityController() : null;
+    } else if (oldWidget.postId != widget.postId && _owned != null) {
+      _owned!.value = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _owned?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ChangeNotifierProvider<PostVideoQualityController>.value(
+      value: _controller,
+      child: ValueListenableBuilder<String?>(
+        valueListenable: _controller,
+        builder: (context, url, child) => Provider<PostVideoQuality?>.value(
+          value: url != null ? PostVideoQuality(url: url) : null,
+          child: child,
+        ),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Opens [showVideoQualityDialog] for [post] when inside a
+/// [PostVideoQualityScope].
+class VideoQualityButton extends StatelessWidget {
+  const VideoQualityButton({
+    super.key,
+    required this.post,
+    this.iconSize,
+    this.color,
+  });
+
+  final Post post;
+  final double? iconSize;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final PostVideoQualityController? controller = context
+        .watch<PostVideoQualityController?>();
+    if (controller == null || !post.hasVideoQualities) {
+      return const SizedBox.shrink();
+    }
+    final String currentUrl = post.resolvedVideoUrl(context) ?? post.file!;
+    return IconButton(
+      tooltip: 'Video quality'.tr,
+      visualDensity: VisualDensity.compact,
+      iconSize: iconSize,
+      color: color,
+      icon: const Icon(Icons.high_quality_outlined),
+      onPressed: () {
+        final ScaffoldFrameController? frame = ScaffoldFrame.maybeOf(context);
+        frame?.toggleFrame(shown: true);
+        showVideoQualityDialog(
+          context,
+          post: post,
+          currentUrl: currentUrl,
+          onSelected: (url) => controller.value = url,
+        );
+      },
+    );
+  }
+}
+
+/// Shows a dialog listing all re-encoded video variants of [post] plus its
+/// source file, sorted from lowest to highest pixel count.
+Future<void> showVideoQualityDialog(
+  BuildContext context, {
+  required Post post,
+  required String currentUrl,
+  required ValueChanged<String> onSelected,
+}) {
+  final List<MapEntry<String, String>> variants = post.sortedVideoVariants;
+
+  return showDialog<void>(
+    context: context,
+    builder: (dialogContext) => SimpleDialog(
+      title: Text('Video quality'.tr),
+      children: [
+        for (final entry in variants)
+          ListTile(
+            title: Text(videoVariantLabel(entry.key, entry.value)),
+            trailing: entry.value == currentUrl
+                ? Icon(
+                    Icons.check,
+                    color: Theme.of(dialogContext).colorScheme.primary,
+                  )
+                : null,
+            onTap: () {
+              onSelected(entry.value);
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+        if (post.file != null)
+          ListTile(
+            title: Text(
+              post.ext.isEmpty
+                  ? 'Source'.tr
+                  : '${'Source'.tr} · ${post.ext.toLowerCase()}',
+            ),
+            trailing: post.file == currentUrl
+                ? Icon(
+                    Icons.check,
+                    color: Theme.of(dialogContext).colorScheme.primary,
+                  )
+                : null,
+            onTap: () {
+              onSelected(post.file!);
+              Navigator.of(dialogContext).pop();
+            },
+          ),
+      ],
+    ),
+  );
 }

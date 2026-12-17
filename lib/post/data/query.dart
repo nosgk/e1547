@@ -76,6 +76,9 @@ extension PostQuerying on PostClient {
         tags['fav'] == username) {
       return useFavorites();
     }
+    if (order == PostOrder.recommended.value) {
+      return useRecommended(query: normalized);
+    }
 
     return _usePage(query: normalized);
   }
@@ -106,6 +109,80 @@ extension PostQuerying on PostClient {
         queryFn: (page) =>
             this.page(page: page, query: query).then(postCache.savePage),
       );
+
+  InfiniteQuery<List<int>, int> useRecommended({QueryMap? query}) {
+    // Keep one seed snapshot per query so later pages share the same recall
+    // clause instead of reshuffling under the paginator.
+    List<RecommendationSeed>? collected;
+    return InfiniteQuery<List<int>, int>(
+      cache: queryCache,
+      key: [...queryKey, 'recommended', query],
+      getNextArg: (state) {
+        final int? next = state.nextPage;
+        if (next == null || next > PostSearchUrlCodec.maxNumberedPage) {
+          return null;
+        }
+        return next;
+      },
+      config: pagedIdConfig(),
+      queryFn: (page) async {
+        final TagMap baseTags = TagMap(query?['tags']);
+        baseTags.remove('order');
+
+        Future<List<int>> fallbackToRank() {
+          final TagMap rankTags = TagMap.from(baseTags)
+            ..['order'] = PostOrder.rank.value;
+          return this
+              .page(page: page, query: {...?query, 'tags': rankTags.toString()})
+              .then(postCache.savePage);
+        }
+
+        if (!(recommendationsEnabled?.call() ?? true)) {
+          return fallbackToRank();
+        }
+
+        final List<String> denylist = traits.value.denylist;
+        final List<RecommendationSeed> seeds = collected ??=
+            await recommendationSeeds?.call() ?? const [];
+        final LocalTagProfile profile = LocalRecommendationEngine.buildProfile(
+          seeds,
+          denylist: denylist,
+        );
+        if (profile.isColdStart) {
+          return fallbackToRank();
+        }
+
+        // Reserve slots for user filters and stay within e621's 40-tag cap.
+        final int budget = max(1, min(12, 38 - baseTags.length));
+        final List<String> seedTags = profile.topSeedTags(limit: budget);
+        final String orClause = seedTags.map((t) => '~$t').join(' ');
+        final String baseStr = baseTags.toString();
+        final String combined = [
+          if (baseStr.isNotEmpty) baseStr,
+          if (orClause.isNotEmpty) orClause,
+        ].join(' ');
+
+        final List<Post> candidates = await this.page(
+          page: page,
+          query: {...?query, 'tags': combined},
+        );
+        List<Post> ranked = LocalRecommendationEngine.rankCandidates(
+          candidates,
+          profile: profile,
+          denylist: denylist,
+        );
+        if (ranked.isEmpty && candidates.isNotEmpty) {
+          ranked = LocalRecommendationEngine.rankCandidates(
+            candidates,
+            profile: profile,
+            denylist: denylist,
+            excludeSeen: false,
+          );
+        }
+        return postCache.savePage(ranked);
+      },
+    );
+  }
 
   InfiniteQuery<List<int>, int> useFavorites() => InfiniteQuery<List<int>, int>(
     cache: queryCache,
@@ -237,4 +314,77 @@ extension PostQuerying on PostClient {
     key: [...queryKey, 'count', tags ?? ''],
     queryFn: () => postCount(tags: tags),
   );
+
+  /// Resolves the best-available total count for a search query.
+  ///
+  /// Non-filtering `order:` clauses are stripped before counting. Single plain
+  /// tags first query `/tags.json` for an uncapped exact count (case-insensitive)
+  /// and fall back to `/posts/count.json` when absent (e.g. aliases, 0-post
+  /// tags, or transient tag-index failures). Wildcards, negations, groups, and
+  /// multi-tag queries go straight to `/posts/count.json`.
+  Query<({int count, bool capped})> useSearchCount({
+    required String? tags,
+    required TagClient tagsClient,
+  }) {
+    final String canonical = canonicalSearchCountKey(tags) ?? '';
+    final String? bare = bareSearchTag(tags);
+    return Query(
+      cache: queryCache,
+      key: [...queryKey, 'search_count', bare ?? canonical],
+      queryFn: () async {
+        if (bare != null) {
+          try {
+            final List<Tag> matches = await tagsClient.page(
+              query: {'search[name_matches]': bare},
+              limit: 1,
+            );
+            for (final Tag tag in matches) {
+              if (tag.name.toLowerCase() == bare) {
+                return (count: tag.count, capped: false);
+              }
+            }
+          } on Object {
+            // Fall through to `/posts/count.json`.
+          }
+          return postCount(tags: bare);
+        }
+        return postCount(tags: canonical);
+      },
+    );
+  }
+}
+
+/// Returns the filtering portion of [tags] used for counting search results,
+/// or `null` when the query should not display a count (empty, `order:rank`,
+/// `order:recommended`, or a pure `order:` query with no filters).
+String? canonicalSearchCountKey(String? tags) {
+  final TagMap map = TagMap(tags);
+  if (map.isEmpty) return null;
+  final String? order = map['order'];
+  if (order == PostOrder.rank.value || order == PostOrder.recommended.value) {
+    return null;
+  }
+  final TagMap filters = TagMap.from(map)..remove('order');
+  final String encoded = filters.toString().trim();
+  return encoded.isEmpty ? null : encoded;
+}
+
+/// Returns the normalized lowercase tag name when [tags] filters by a single
+/// plain tag (after ignoring non-special `order:`), or `null` otherwise.
+String? bareSearchTag(String? tags) {
+  final String? canonical = canonicalSearchCountKey(tags);
+  if (canonical == null) return null;
+  final TagMap filters = TagMap(canonical);
+  if (filters.length != 1 || filters.values.single.isNotEmpty) return null;
+  final String key = filters.keys.single;
+  if (key.isEmpty ||
+      key.startsWith('-') ||
+      key.startsWith('~') ||
+      key.contains('(') ||
+      key.contains(')') ||
+      key.contains('*') ||
+      key.contains(':')) {
+    return null;
+  }
+  return key.toLowerCase();
 }

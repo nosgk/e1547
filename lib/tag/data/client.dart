@@ -58,8 +58,10 @@ class TagClient {
           )
           .then(unwrapRailsArray)
           .then(
-            (response) =>
-                response.data.map<Tag>(E621Tag.fromJson).take(3).toList(),
+            (response) => response.data
+                .map<Tag>(E621Tag.fromJson)
+                .take(limit ?? 3)
+                .toList(),
           );
     } else {
       return page(

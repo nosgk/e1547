@@ -71,6 +71,14 @@ class Settings extends NotifiedSettings {
     key: 'swipeToClose',
     initialValue: true,
   );
+
+  /// Whether the on-device "For you" recommendation engine ranks posts from
+  /// local follows, likes, favorites, and cached browsing history.
+  late final ValueNotifier<bool> personalizedRecommendations =
+      createSetting<bool>(
+        key: 'personalizedRecommendations',
+        initialValue: true,
+      );
   late final ValueNotifier<String?> downloadPath = createSetting<String?>(
     key: 'downloadPath',
     initialValue: null,
@@ -221,6 +229,13 @@ class Settings extends NotifiedSettings {
   // -------------------------------------------------------------------------
   // Online translation
   // -------------------------------------------------------------------------
+
+  /// Whether the bundled offline Chinese tag dictionary is shown on tags
+  /// and used for Chinese reverse search in tag inputs.
+  late final ValueNotifier<bool> tagDictionaryEnabled = createSetting<bool>(
+    key: 'tagDictionaryEnabled',
+    initialValue: true,
+  );
 
   /// Master switch for the online translation feature.
   late final ValueNotifier<bool> translateEnabled = createSetting<bool>(

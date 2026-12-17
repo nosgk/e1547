@@ -7,4 +7,5 @@ export 'json.dart';
 export 'params.dart';
 export 'post.dart';
 export 'query.dart';
+export 'recommendations.dart';
 export 'search_url.dart';

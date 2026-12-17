@@ -1,9 +1,13 @@
 import 'package:e1547/client/client.dart';
 // ignore: feature_layering
 import 'package:e1547/pool/pool.dart';
+import 'package:e1547/shared/shared.dart';
 import 'package:e1547/tag/tag.dart';
 // ignore: feature_layering
 import 'package:e1547/user/user.dart';
+
+String? _labelFor(String tag) =>
+    I18n.instance.enabled ? TagDictionary.instance.lookup(tag) : null;
 
 Future<List<TagSuggestion>> suggestTerm(
   Client client,
@@ -17,10 +21,11 @@ Future<List<TagSuggestion>> suggestTerm(
       for (final Tag tag in await client.tags.autocomplete(
         search: tagToRaw(term),
         category: category,
-        limit: 3,
+        limit: 5,
       ))
         TagSuggestion(
           name: '$prefix${tag.name}',
+          label: _labelFor(tag.name),
           category: tag.category,
           count: tag.count,
         ),
@@ -35,15 +40,26 @@ Future<List<TagSuggestion>> suggestTerm(
     complete: complete,
   );
   Future<List<TagSuggestion>> found() async => [
-    for (final Tag tag in await client.tags.autocomplete(search: value))
+    for (final Tag tag in await client.tags.autocomplete(
+      search: value,
+      limit: 8,
+    ))
       TagSuggestion(
         name: '$prefix${tag.name}',
+        label: _labelFor(tag.name),
         category: tag.category,
         count: tag.count,
       ),
   ];
   switch (typed.metatag) {
     case null:
+      if (TagDictionary.containsCjk(value)) {
+        await TagDictionary.instance.ensureLoaded();
+        return [
+          for (final match in TagDictionary.instance.searchChinese(value))
+            TagSuggestion(name: '$prefix${match.tag}', label: match.label),
+        ];
+      }
       if (value.length < suggestionMinLength) return const [];
       return [
         for (final String match in staticMetatagMatches('type', value))

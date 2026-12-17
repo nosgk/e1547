@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:e1547/client/client.dart';
 import 'package:e1547/follow/follow.dart';
 import 'package:e1547/pool/pool.dart';
@@ -16,23 +18,35 @@ class PostPageAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Widget build(BuildContext context) {
-    final map = TagMap(context.watch<PostParamsController>().value.tags);
-    final showInfo =
-        map.isNotEmpty && map['order'] != 'rank' && map['fav'] == null;
-    final showShare = map.isNotEmpty && map['fav'] == null;
+    final controller = context.watch<PostParamsController>();
+    final map = TagMap(controller.value.tags);
+    final bool isRecommended = map['order'] == PostOrder.recommended.value;
+    final bool isPureOrder = map.length == 1 && map.containsKey('order');
+    final bool showInfo =
+        map.isNotEmpty &&
+        !isRecommended &&
+        !isPureOrder &&
+        map['order'] != 'rank' &&
+        map['fav'] == null;
+    final bool showShare =
+        map.isNotEmpty && !isRecommended && map['fav'] == null;
+    final bool showDrawerButton =
+        !(ModalRoute.of(context)?.impliesAppBarDismissal ?? false) &&
+        (Scaffold.maybeOf(context)?.hasDrawer ?? false);
 
     return DefaultAppBar(
-      title: const Row(
-        children: [
-          Flexible(child: _PostPageTitle()),
-          _PostSearchCount(),
-        ],
+      leading: showDrawerButton ? const FollowUnseenDrawerButton() : null,
+      title: const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [PostPageTitle(), PostSearchCount()],
       ),
       actions: [
         if (showShare) const _PostPageShareButton(),
         if (showInfo) const _PostPageInfoButton(),
+        if (controller.canSearch) const PostsPageFilterButton(),
         ...?actions,
-        const ContextDrawerButton(),
+        const PostsContextDrawerButton(),
       ],
     );
   }
@@ -82,8 +96,18 @@ class _PostPageInfoButton extends StatelessWidget {
   }
 }
 
-class _PostPageTitle extends StatelessWidget {
-  const _PostPageTitle();
+class PostsContextDrawerButton extends StatelessWidget {
+  const PostsContextDrawerButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final int blocked = context.watch<PostFilter?>()?.blockedCount ?? 0;
+    return ContextDrawerButton(count: blocked > 0 ? blocked : null);
+  }
+}
+
+class PostPageTitle extends StatelessWidget {
+  const PostPageTitle({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -94,6 +118,9 @@ class _PostPageTitle extends StatelessWidget {
 
     if (map.isEmpty) return _title(context, 'Search'.tr);
     if (map['order'] == 'rank') return _title(context, 'Hot'.tr);
+    if (map['order'] == PostOrder.recommended.value) {
+      return _title(context, 'For you'.tr);
+    }
     final fav = map['fav'];
     if (fav != null) {
       return _title(
@@ -139,71 +166,68 @@ class _PostPageTitle extends StatelessWidget {
       Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
 }
 
-/// Total for the current search, beside the title. Bare tags resolve via
-/// the tags index (exact at any size); every other query uses the posts
-/// count endpoint, which truncates at ~240k — rendered as "{count}+".
-class _PostSearchCount extends StatelessWidget {
-  const _PostSearchCount();
+/// Total for the current search, stacked cleanly beneath the title so narrow
+/// screens never clip it. Uses [PostQuerying.useSearchCount] for exact bare-tag
+/// counts with automatic `/posts/count.json` fallback and tappable retry on
+/// failure.
+class PostSearchCount extends StatelessWidget {
+  const PostSearchCount({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final map = TagMap(context.watch<PostParamsController>().value.tags);
-    // Nothing to count on an empty search, and order:rank (Hot) does not
-    // filter, so its total would just be the whole site.
-    if (map.isEmpty || map['order'] == 'rank') {
-      return const SizedBox.shrink();
-    }
-    final bare =
-        map.length == 1 &&
-        map.values.single.isEmpty &&
-        !map.keys.single.startsWith('-') &&
-        !map.keys.single.startsWith('~') &&
-        !map.keys.single.contains('(');
-    final client = context.watch<Client>();
-    return bare
-        ? QueryBuilder(
-            query: client.tags.useCount(tag: map.keys.single),
-            builder: (context, state) => _count(context, state.data, false),
-          )
-        : QueryBuilder(
-            query: client.posts.useCount(tags: map.toString()),
-            builder: (context, state) {
-              final data = state.data;
-              return _count(context, data?.count, data?.capped ?? false);
-            },
-          );
-  }
+    final String? tags = context.watch<PostParamsController>().value.tags;
+    final String? canonical = canonicalSearchCountKey(tags);
+    if (canonical == null) return const SizedBox.shrink();
 
-  Widget _count(BuildContext context, int? value, bool capped) {
-    // The title row reserves the slot for the whole load, so the label
-    // appearing never pushes the toolbar around (no layout shift).
-    return Padding(
-      padding: const EdgeInsets.only(left: 8),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 140),
-        child: value == null
-            ? Text(
-                '…',
-                maxLines: 1,
-                softWrap: false,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: dimTextColor(context)),
-              )
-            : Text(
-                '{count} results'.trArgs({
-                  'count':
-                      NumberFormat.decimalPattern().format(value) +
-                      (capped ? '+' : ''),
-                }),
-                maxLines: 1,
-                overflow: TextOverflow.fade,
-                softWrap: false,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: dimTextColor(context)),
+    final Client client = context.watch<Client>();
+    final query = client.posts.useSearchCount(
+      tags: tags,
+      tagsClient: client.tags,
+    );
+    final TextStyle? style = Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: dimTextColor(context, 0.72),
+      height: 1.2,
+    );
+
+    return QueryBuilder(
+      key: ValueKey('PostSearchCount/$canonical'),
+      query: query,
+      builder: (context, state) {
+        final data = state.data;
+        if (data != null) {
+          final String formatted =
+              NumberFormat.decimalPattern().format(data.count) +
+              (data.capped ? '+' : '');
+          return Text(
+            '{count} results'.trArgs({'count': formatted}),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          );
+        }
+        if (state.isError) {
+          return InkWell(
+            borderRadius: BorderRadius.circular(4),
+            onTap: () => unawaited(query.invalidate()),
+            child: Tooltip(
+              message: 'Retry'.tr,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('—', style: style),
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.refresh,
+                    size: 12,
+                    color: dimTextColor(context, 0.72),
+                  ),
+                ],
               ),
-      ),
+            ),
+          );
+        }
+        return Text('…', maxLines: 1, style: style);
+      },
     );
   }
 }

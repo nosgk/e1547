@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:e1547/post/post.dart';
+import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:e1547/tag/tag.dart';
 import 'package:e1547/translate/translate.dart';
@@ -132,16 +135,35 @@ class TranslatedTagText extends StatelessWidget {
         settings.translateEnabled,
         settings.translateTagsAuto,
         settings.translateDisplayModes,
+        settings.translateTargetLanguage,
+        settings.tagDictionaryEnabled,
+        TagDictionary.instance,
         if (scope != null) scope,
       ]),
       builder: (context, _) {
+        if (isSkeleton(context)) return _plain(context);
+        final bool wantsOffline =
+            settings.tagDictionaryEnabled.value &&
+            (I18n.instance.enabled ||
+                (settings.translateEnabled.value &&
+                    (scope?.value ?? settings.translateTagsAuto.value) &&
+                    settings.translateTargetLanguage.value.startsWith('zh')));
+        if (wantsOffline) {
+          if (!TagDictionary.instance.loaded) {
+            unawaited(TagDictionary.instance.ensureLoaded());
+          } else {
+            final String? offline = TagDictionary.instance.lookup(tag);
+            if (offline != null) {
+              return _translated(context, settings, offline);
+            }
+          }
+        }
         // The scope toggle, when present, overrides the global setting so
         // switching it off always hides (and stops) the page's tag
         // translations. Skeleton placeholder pages carry random ghost tags;
         // translating them would fire requests for noise.
         final active =
             settings.translateEnabled.value &&
-            !isSkeleton(context) &&
             (scope?.value ?? settings.translateTagsAuto.value);
         if (!active) return _plain(context);
         return TranslatableHost(
@@ -159,6 +181,35 @@ class TranslatedTagText extends StatelessWidget {
 
   Widget _plain(BuildContext context) =>
       Text(tagToTitle(tag), maxLines: 1, overflow: TextOverflow.ellipsis);
+
+  Widget _translated(
+    BuildContext context,
+    Settings settings,
+    String translation,
+  ) {
+    if (translationDisplayModeOf(settings, TranslationCategory.tag) ==
+        TranslationDisplayMode.translationOnly) {
+      return Text(translation, maxLines: 1, overflow: TextOverflow.ellipsis);
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _plain(context),
+        Padding(
+          padding: const EdgeInsets.only(top: 1),
+          child: Text(
+            translation,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: dimTextColor(context)),
+          ),
+        ),
+      ],
+    );
+  }
 
   Widget _content(BuildContext context, TranslationEntry entry) {
     final plain = _plain(context);
@@ -225,27 +276,6 @@ class TranslatedTagText extends StatelessWidget {
         settings == null) {
       return plain;
     }
-    if (translationDisplayModeOf(settings, TranslationCategory.tag) ==
-        TranslationDisplayMode.translationOnly) {
-      return Text(translation, maxLines: 1, overflow: TextOverflow.ellipsis);
-    }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        plain,
-        Padding(
-          padding: const EdgeInsets.only(top: 1),
-          child: Text(
-            translation,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(
-              context,
-            ).textTheme.bodySmall?.copyWith(color: dimTextColor(context)),
-          ),
-        ),
-      ],
-    );
+    return _translated(context, settings, translation);
   }
 }

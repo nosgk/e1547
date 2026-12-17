@@ -3,49 +3,54 @@ import 'package:e1547/shared/shared.dart';
 import 'package:flutter/material.dart';
 
 class PostFullscreen extends StatelessWidget {
-  const PostFullscreen({super.key, required this.post});
+  const PostFullscreen({super.key, required this.post, this.quality});
 
   final Post post;
+  final PostVideoQualityController? quality;
 
   @override
   Widget build(BuildContext context) {
     return PostHistoryConnector(
       post: post,
-      child: PostVideoRoute(
-        post: post,
-        stopOnDispose: false,
-        child: PostFullscreenFrame(
+      child: PostVideoQualityScope(
+        postId: post.id,
+        controller: quality,
+        child: PostVideoRoute(
           post: post,
-          child: PostImageOverlay(
+          stopOnDispose: false,
+          child: PostFullscreenFrame(
             post: post,
-            builder: (context) {
-              switch (post.type) {
-                case PostType.image:
-                  return _PostFullscreenImage(post: post);
-                case PostType.video:
-                  VideoPlayer? player = post.getVideo(context);
-                  return Center(
-                    child: ContentHero(
-                      tag: post.link,
-                      content: FittedContent(
-                        fit: BoxFit.contain,
-                        aspectRatio: post.aspectRatio,
+            child: PostImageOverlay(
+              post: post,
+              builder: (context) {
+                switch (post.type) {
+                  case PostType.image:
+                    return _PostFullscreenImage(post: post);
+                  case PostType.video:
+                    VideoPlayer? player = post.getVideo(context);
+                    return Center(
+                      child: ContentHero(
+                        tag: post.link,
+                        content: FittedContent(
+                          fit: BoxFit.contain,
+                          aspectRatio: post.aspectRatio,
+                        ),
+                        child: player != null
+                            ? VideoGestures(
+                                player: player,
+                                child: PostVideoWidget(post: post),
+                              )
+                            : PostVideoWidget(post: post),
                       ),
-                      child: player != null
-                          ? VideoGestures(
-                              player: player,
-                              child: PostVideoWidget(post: post),
-                            )
-                          : PostVideoWidget(post: post),
-                    ),
-                  );
-                case PostType.unsupported:
-                  // this never occurs, ImageOverlay will display instead.
-                  throw StateError(
-                    'PostFullscreen received an unsupported image!',
-                  );
-              }
-            },
+                    );
+                  case PostType.unsupported:
+                    // this never occurs, ImageOverlay will display instead.
+                    throw StateError(
+                      'PostFullscreen received an unsupported image!',
+                    );
+                }
+              },
+            ),
           ),
         ),
       ),

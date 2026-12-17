@@ -19,7 +19,11 @@ class IdentityTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       key: ValueKey(identity.id),
-      title: Text(identity.usernameOrAnon),
+      title: Text(
+        identity.username ?? 'Anonymous'.tr,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       subtitle: Text(linkToDisplay(identity.host)),
       leading: IdentityAvatar(identity.id),
       trailing: trailing,
@@ -60,12 +64,18 @@ class CurrentIdentityTile extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            identity.usernameOrAnon,
-                            style: Theme.of(context).textTheme.titleLarge,
+                            identity.username ?? 'Anonymous'.tr,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.titleMedium
+                                ?.copyWith(fontWeight: FontWeight.w600),
                           ),
                           Text(
                             linkToDisplay(identity.host),
-                            style: Theme.of(context).textTheme.bodySmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: dimTextColor(context)),
                           ),
                         ],
                       ),
@@ -75,15 +85,18 @@ class CurrentIdentityTile extends StatelessWidget {
               ),
             ),
           ),
-          InkWell(
-            borderRadius: const BorderRadius.all(Radius.circular(4)),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (context) => const IdentitiesPage()),
-            ),
-            child: const Center(
-              child: Padding(
-                padding: EdgeInsets.all(16),
-                child: Icon(Icons.swap_horiz),
+          Tooltip(
+            message: 'Switch account'.tr,
+            child: InkWell(
+              borderRadius: const BorderRadius.all(Radius.circular(12)),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (context) => const IdentitiesPage()),
+              ),
+              child: const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Icon(Icons.swap_horiz),
+                ),
               ),
             ),
           ),

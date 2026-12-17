@@ -1,5 +1,6 @@
 export 'appbar.dart';
 export 'favs.dart';
+export 'for_you.dart';
 export 'games.dart';
 export 'home.dart';
 export 'hot.dart';

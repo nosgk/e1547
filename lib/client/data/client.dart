@@ -52,7 +52,73 @@ class Client with Disposable {
     pools: pools,
     traits: traits,
     identity: identity,
+    recommendationSeeds: _collectRecommendationSeeds,
+    recommendationsEnabled: () =>
+        storage.preferences.getBool('personalizedRecommendations') ?? true,
   );
+
+  Future<List<RecommendationSeed>> _collectRecommendationSeeds() async {
+    final List<RecommendationSeed> seeds = [];
+
+    try {
+      final List<Follow> followed = await follows.all();
+      for (final Follow item in followed.take(500)) {
+        final List<String> tokens = TagMap(
+          item.tags,
+        ).keys.where((t) => !t.contains(':') && !t.startsWith('-')).toList();
+        if (tokens.isEmpty) continue;
+        seeds.add(
+          RecommendationSeed(
+            source: RecommendationSignalSource.followed,
+            tagsByCategory: {'general': tokens},
+            interactedAt: item.updated,
+          ),
+        );
+      }
+    } on Object {
+      // Ignore database read errors when collecting optional local seeds.
+    }
+
+    try {
+      final List<History> recent = await histories.page(
+        limit: 120,
+        query: const HistoryParams(
+          link: r'/posts/\d+',
+          categories: {HistoryCategory.items},
+          types: {HistoryType.posts},
+        ).toQuery(),
+      );
+      final RegExp postLink = RegExp(r'/posts/(\d+)');
+      for (final History entry in recent) {
+        final RegExpMatch? match = postLink.firstMatch(entry.link);
+        if (match == null) continue;
+        final int? postId = int.tryParse(match.group(1)!);
+        if (postId == null) continue;
+        final Post? cached = posts.postCache.get(postId);
+        if (cached == null) continue;
+        final RecommendationSignalSource source;
+        if ((cached.vote ?? 0) > 0) {
+          source = RecommendationSignalSource.liked;
+        } else if (cached.isFavorited) {
+          source = RecommendationSignalSource.favorited;
+        } else {
+          source = RecommendationSignalSource.history;
+        }
+        seeds.add(
+          RecommendationSeed(
+            source: source,
+            postId: cached.id,
+            tagsByCategory: cached.tags,
+            interactedAt: entry.visitedAt,
+          ),
+        );
+      }
+    } on Object {
+      // Ignore history read errors when collecting optional local seeds.
+    }
+
+    return seeds;
+  }
 
   late final TagClient tags = TagClient(dio: dio);
   late final WikiClient wikis = WikiClient(dio: dio);

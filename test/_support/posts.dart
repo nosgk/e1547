@@ -10,6 +10,7 @@ Post samplePost({
   String? file,
   String? mp4,
   String? preview,
+  Map<String, String?>? variants,
   Relationships relationships = const Relationships(
     parentId: null,
     hasChildren: false,
@@ -37,7 +38,7 @@ Post samplePost({
   height: height,
   ext: ext,
   size: size,
-  variants: null,
+  variants: variants,
   mp4: mp4,
   tags: tags,
   uploaderId: uploaderId,

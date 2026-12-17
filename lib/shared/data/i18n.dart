@@ -27,6 +27,10 @@ class I18n {
 
   final ValueNotifier<bool> notifier = ValueNotifier<bool>(false);
 
+  /// Increments after every [load] completes, even when toggling between
+  /// enabled and disabled states, so widgets can rebuild cleanly in place.
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
   /// Whether translations are applied. False for non-Chinese device locales
   /// and until [load] has finished.
   bool get enabled => _enabled;
@@ -48,6 +52,7 @@ class I18n {
         _enabled = false;
         _loaded = true;
         notifier.value = true;
+        revision.value++;
         return;
       }
       final String raw = await rootBundle.loadString(asset);
@@ -70,6 +75,7 @@ class I18n {
     }
     _loaded = true;
     notifier.value = true;
+    revision.value++;
   }
 
   static bool _systemUsesZh() =>

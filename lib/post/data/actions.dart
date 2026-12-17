@@ -188,36 +188,109 @@ extension PostShaping on PostSummary {
 }
 
 extension PostVideoPlaying on Post {
-  VideoPlayer? getVideo(BuildContext context) {
+  /// Playable `mp4`/`webm` variants keyed by `"WIDTHxHEIGHT"`.
+  ///
+  /// Includes [mp4] when it points to a URL not already present in [variants]
+  /// and dimensions are known.
+  Map<String, String> get videoVariants {
+    final Map<String, String> result = {};
+    if (variants != null) {
+      for (final MapEntry(:key, :value) in variants!.entries) {
+        if (value == null || value.isEmpty) continue;
+        final String ext = videoUrlExtension(value);
+        if (ext != 'mp4' && ext != 'webm') continue;
+        result[key] = value;
+      }
+    }
+    final String? mp4Url = mp4;
+    if (mp4Url != null &&
+        mp4Url.isNotEmpty &&
+        width > 0 &&
+        height > 0 &&
+        !result.values.contains(mp4Url)) {
+      result.putIfAbsent('${width}x$height', () => mp4Url);
+    }
+    return result;
+  }
+
+  /// Whether at least one playable variant differs from the source [file].
+  bool get hasVideoQualities =>
+      file != null && videoVariants.values.any((url) => url != file);
+
+  /// Re-encoded variants (excluding the untouched [file]), sorted from lowest
+  /// to highest pixel count, with unparsable keys placed last.
+  List<MapEntry<String, String>> get sortedVideoVariants {
+    int? pixels(String key) {
+      final List<int?> parts = key.split('x').map(int.tryParse).toList();
+      if (parts.length != 2 ||
+          parts[0] == null ||
+          parts[1] == null ||
+          parts[0]! <= 0 ||
+          parts[1]! <= 0) {
+        return null;
+      }
+      return parts[0]! * parts[1]!;
+    }
+
+    return videoVariants.entries.where((entry) => entry.value != file).toList()
+      ..sort((a, b) {
+        final int? pa = pixels(a.key);
+        final int? pb = pixels(b.key);
+        if (pa == null && pb == null) return a.key.compareTo(b.key);
+        if (pa == null) return 1;
+        if (pb == null) return -1;
+        return pa.compareTo(pb);
+      });
+  }
+
+  /// Picks the variant URL closest to [target], or [file] for
+  /// [VideoResolution.source] / when no valid variants exist.
+  String videoUrl(VideoResolution target) {
+    final String source = file!;
+    if (target == VideoResolution.source) return source;
+    String closestUrl = source;
+    int? closestDifference;
+    for (final MapEntry(:key, :value) in videoVariants.entries) {
+      final List<int?> parts = key.split('x').map(int.tryParse).toList();
+      if (parts.length != 2 ||
+          parts[0] == null ||
+          parts[1] == null ||
+          parts[0]! <= 0 ||
+          parts[1]! <= 0) {
+        continue;
+      }
+      final int pixelSize = parts[0]! * parts[1]!;
+      final int difference = (target.pixels - pixelSize).abs();
+      if (closestDifference == null || difference < closestDifference) {
+        closestDifference = difference;
+        closestUrl = value;
+      }
+    }
+    return closestUrl;
+  }
+
+  /// Resolves the active video URL from [PostVideoQuality] override or
+  /// [Settings.videoResolution], subscribing [context] to changes.
+  String? resolvedVideoUrl(BuildContext context) {
+    if (type != PostType.video || file == null) return null;
+    final PostVideoQuality? override = context.watch<PostVideoQuality?>();
+    final Settings settings = context.watch<Settings>();
+    return override?.url ?? videoUrl(settings.videoResolution.value);
+  }
+
+  VideoPlayer? getVideo(
+    BuildContext context, {
+    Duration? seekTo,
+    bool resume = false,
+  }) {
     if (type == PostType.video && file != null) {
       // An inactive subtree holds no player, so that a stack of post routes
       // cannot pin one video each.
       if (!TickerMode.valuesOf(context).enabled) return null;
 
-      VideoService service = context.watch<VideoService>();
-      Settings settings = context.watch<Settings>();
-
-      VideoResolution target = settings.videoResolution.value;
-      String closestUrl = file!;
-      int? closestDifference;
-
-      // maybe move this logic into the VideoService
-      if (variants != null && variants!.isNotEmpty) {
-        for (final MapEntry(:key, :value) in variants!.entries) {
-          if (value == null) continue;
-          if (!value.endsWith('mp4') && !value.endsWith('webm')) continue;
-          final dimensions = key.split('x').map(int.parse).toList();
-          final pixelSize = dimensions[0] * dimensions[1];
-          final difference = (target.pixels - pixelSize).abs();
-
-          if (closestDifference == null || difference < closestDifference) {
-            closestDifference = difference;
-            closestUrl = value;
-          }
-        }
-      }
-
-      return service.getVideo(closestUrl);
+      final VideoService service = context.watch<VideoService>();
+      final String url = resolvedVideoUrl(context)!;
+      return service.getVideo(url, seekTo: seekTo, resume: resume);
     }
     return null;
   }

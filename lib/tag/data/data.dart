@@ -1,6 +1,7 @@
 export 'actions.dart';
 export 'client.dart';
 export 'count.dart';
+export 'dictionary.dart';
 export 'filter.dart';
 export 'json.dart';
 export 'map.dart';

@@ -12,15 +12,22 @@ extension TagQuerying on TagClient {
   /// the tag does not exist. Unlike `/posts/count.json`, this is never
   /// capped, which is why bare-tag searches prefer it; it is also the same
   /// number the tag prompt's count line shows.
-  Query<int?> useCount({required String tag}) => Query(
-    cache: queryCache,
-    key: [...queryKey, 'count', tag],
-    queryFn: () async {
-      final results = await page(
-        query: {'search[name_matches]': tag},
-        limit: 1,
-      );
-      return results.where((e) => e.name == tag).firstOrNull?.count;
-    },
-  );
+  Query<int?> useCount({required String tag}) {
+    final String normalized = tag.trim().toLowerCase();
+    return Query(
+      cache: queryCache,
+      key: [...queryKey, 'count', normalized],
+      queryFn: () async {
+        if (normalized.isEmpty) return null;
+        final results = await page(
+          query: {'search[name_matches]': normalized},
+          limit: 1,
+        );
+        return results
+            .where((e) => e.name.toLowerCase() == normalized)
+            .firstOrNull
+            ?.count;
+      },
+    );
+  }
 }

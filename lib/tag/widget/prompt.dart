@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:collection/collection.dart';
 import 'package:e1547/client/client.dart';
 import 'package:e1547/history/history.dart';
@@ -49,6 +51,7 @@ Future<void> showTagSearchPrompt({
                 style: Theme.of(context).textTheme.titleLarge,
                 softWrap: true,
               ),
+              _TagDictionaryLabel(tag: tag),
               TagPostCountLine(tag: tag),
             ],
           ),
@@ -221,51 +224,162 @@ class _SearchTagDisplayState extends State<SearchTagDisplay> {
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<Wiki?>(
-      future: wiki,
-      builder: (context, snapshot) => CrossFade.builder(
-        style: FadeAnimationStyle.stacked,
-        showChild: snapshot.connectionState == ConnectionState.done,
-        builder: (context) {
-          if (snapshot.hasData) {
-            return TranslatableHost(
-              text: snapshot.data!.body,
-              builder: (context, translation) => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DText(snapshot.data!.body),
-                  TranslationDisplay(entry: translation),
-                  TranslationButton(entry: translation),
-                ],
-              ),
-            );
-          } else if (snapshot.hasError) {
-            return IconMessage(
-              title: Text('unable to retrieve wiki entry'.tr),
-              icon: const Icon(Icons.warning_amber_outlined),
-              direction: Axis.horizontal,
-            );
-          } else {
-            return Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    'no wiki entry'.tr,
-                    style: TextStyle(
-                      color: dimTextColor(context, 0.5),
-                      fontStyle: FontStyle.italic,
-                    ),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _TagDictionaryCard(tag: widget.tag),
+        FutureBuilder<Wiki?>(
+          future: wiki,
+          builder: (context, snapshot) => CrossFade.builder(
+            style: FadeAnimationStyle.stacked,
+            showChild: snapshot.connectionState == ConnectionState.done,
+            builder: (context) {
+              if (snapshot.hasData) {
+                return TranslatableHost(
+                  text: snapshot.data!.body,
+                  builder: (context, translation) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DText(snapshot.data!.body),
+                      TranslationDisplay(entry: translation),
+                      TranslationButton(entry: translation),
+                    ],
                   ),
+                );
+              } else if (snapshot.hasError) {
+                return IconMessage(
+                  title: Text('unable to retrieve wiki entry'.tr),
+                  icon: const Icon(Icons.warning_amber_outlined),
+                  direction: Axis.horizontal,
+                );
+              } else {
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Text(
+                        'no wiki entry'.tr,
+                        style: TextStyle(
+                          color: dimTextColor(context, 0.5),
+                          fontStyle: FontStyle.italic,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }
+            },
+            secondChild: Skeletonizer(child: DText(const WikiGhost().body)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+bool _tagDictActive(BuildContext context) {
+  final settings = trySettingsOf(context);
+  if (settings == null || !settings.tagDictionaryEnabled.value) return false;
+  return I18n.instance.enabled ||
+      (settings.translateEnabled.value &&
+          settings.translateTargetLanguage.value.startsWith('zh'));
+}
+
+class _TagDictionaryLabel extends StatelessWidget {
+  const _TagDictionaryLabel({required this.tag});
+
+  final String tag;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = trySettingsOf(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        TagDictionary.instance,
+        if (settings != null) settings.tagDictionaryEnabled,
+        if (settings != null) settings.translateTargetLanguage,
+      ]),
+      builder: (context, _) {
+        if (!I18n.instance.enabled ||
+            settings == null ||
+            !settings.tagDictionaryEnabled.value) {
+          return const SizedBox.shrink();
+        }
+        if (!TagDictionary.instance.loaded) {
+          unawaited(TagDictionary.instance.ensureLoaded());
+          return const SizedBox.shrink();
+        }
+        final String? label = TagDictionary.instance.lookup(tag);
+        if (label == null) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(top: 2),
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.primary,
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _TagDictionaryCard extends StatelessWidget {
+  const _TagDictionaryCard({required this.tag});
+
+  final String tag;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = trySettingsOf(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        TagDictionary.instance,
+        if (settings != null) settings.tagDictionaryEnabled,
+        if (settings != null) settings.translateTargetLanguage,
+      ]),
+      builder: (context, _) {
+        if (!_tagDictActive(context)) return const SizedBox.shrink();
+        if (!TagDictionary.instance.loaded) {
+          unawaited(TagDictionary.instance.ensureLoaded());
+          return const SizedBox.shrink();
+        }
+        final String? text =
+            TagDictionary.instance.description(tag) ??
+            TagDictionary.instance.lookup(tag);
+        if (text == null) return const SizedBox.shrink();
+        final ThemeData theme = Theme.of(context);
+        return Container(
+          width: double.infinity,
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: theme.cardColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: theme.dividerColor.withValues(alpha: 0.5),
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2, right: 8),
+                child: Icon(
+                  Icons.menu_book_outlined,
+                  size: 16,
+                  color: theme.colorScheme.primary,
                 ),
-              ],
-            );
-          }
-        },
-        secondChild: Skeletonizer(child: DText(const WikiGhost().body)),
-      ),
+              ),
+              Expanded(child: Text(text, style: theme.textTheme.bodyMedium)),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -292,12 +406,12 @@ class _TagPostCountLineState extends State<TagPostCountLine> {
 
   Future<Tag?> _fetch() async {
     final client = context.read<Client>();
-    final raw = tagToRaw(widget.tag);
+    final raw = tagToRaw(widget.tag).toLowerCase();
     final results = await client.tags.page(
       query: {'search[name_matches]': raw},
       limit: 1,
     );
-    return results.where((e) => e.name == raw).firstOrNull;
+    return results.where((e) => e.name.toLowerCase() == raw).firstOrNull;
   }
 
   @override
@@ -347,8 +461,12 @@ class AddTagPresetAction extends StatelessWidget {
       ].join('|'),
     );
     final remark = cached?.trim();
-    if (remark == null || remark.isEmpty) return readable;
-    return remark;
+    if (remark != null && remark.isNotEmpty) return remark;
+    if (settings.tagDictionaryEnabled.value) {
+      final String? offline = TagDictionary.instance.lookup(tag);
+      if (offline != null && offline.isNotEmpty) return offline;
+    }
+    return readable;
   }
 
   @override

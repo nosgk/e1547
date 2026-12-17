@@ -68,15 +68,29 @@ class VideoPlayer extends Player {
     _initialized.add(value);
   }
 
-  Future<void> load(String media) async {
+  Future<void> load(
+    String media, {
+    Duration? position,
+    bool play = false,
+  }) async {
     _media = media;
     _failed = false;
     _hasParams = false;
+    _rendered = false;
     _update();
     if (platform case NativePlayer native) {
       await native.setProperty('stream-buffer-size', '32MiB');
     }
-    await open(Media(media), play: false);
+    await open(Media(media, start: position), play: play);
+    unawaited(
+      controller.waitUntilFirstFrameRendered
+          .then((_) {
+            if (_media != media) return;
+            _rendered = true;
+            _update();
+          })
+          .catchError((_) {}),
+    );
   }
 
   Future<void> unload() async {
@@ -129,11 +143,20 @@ class VideoService extends ChangeNotifier {
     _logger.debug('Videos muted: {muted}', {'muted': _muteVideos});
   }
 
-  VideoPlayer getVideo(String key) {
+  VideoPlayer getVideo(String key, {Duration? seekTo, bool resume = false}) {
     // Re-inserting moves the key to the back of the map,
     // so that eviction walks from least to most recently used.
     VideoPlayer? player = _videos.remove(key);
-    if (player != null) return _videos[key] = player;
+    if (player != null) {
+      _videos[key] = player;
+      if (seekTo != null && seekTo > Duration.zero) {
+        unawaited(player.seek(seekTo));
+      }
+      if (resume && !player.state.playing) {
+        unawaited(player.play());
+      }
+      return player;
+    }
     while (_videos.length >= maxLoaded) {
       String? spare;
       for (final MapEntry(:key, :value) in _videos.entries) {
@@ -159,7 +182,7 @@ class VideoService extends ChangeNotifier {
     player.setPlaylistMode(PlaylistMode.single);
     player.setVolume(_muteVideos ? 0 : 100);
     // TODO: this is missing client auth headers
-    player.load(key);
+    unawaited(player.load(key, position: seekTo, play: resume));
     _logger.debug('Loaded {video}', {'video': key});
     return player;
   }
@@ -219,6 +242,26 @@ class VideoServiceVolumeControl extends StatelessWidget {
   }
 }
 
+/// Per-post video URL override chosen via the in-player quality picker.
+@immutable
+class PostVideoQuality {
+  const PostVideoQuality({required this.url});
+
+  final String url;
+
+  @override
+  bool operator ==(Object other) =>
+      other is PostVideoQuality && other.url == url;
+
+  @override
+  int get hashCode => url.hashCode;
+}
+
+/// Holds the active per-post video URL override (`null` = follow settings).
+class PostVideoQualityController extends ValueNotifier<String?> {
+  PostVideoQualityController([super.value]);
+}
+
 enum VideoResolution {
   standard,
   high,
@@ -241,4 +284,40 @@ enum VideoResolution {
     VideoResolution.ultra => 3840 * 2160,
     VideoResolution.source => 4096 * 2160,
   };
+
+  /// Maps a `"WIDTHxHEIGHT"` variant key to the closest [VideoResolution].
+  ///
+  /// Falls back to [VideoResolution.source] when the key cannot be parsed.
+  static VideoResolution fromVariantKey(String key) {
+    final List<int?> parts = key.split('x').map(int.tryParse).toList();
+    if (parts.length != 2 ||
+        parts[0] == null ||
+        parts[1] == null ||
+        parts[0]! <= 0 ||
+        parts[1]! <= 0) {
+      return VideoResolution.source;
+    }
+    final int target = parts[0]! * parts[1]!;
+    return VideoResolution.values.fold(
+      VideoResolution.values.first,
+      (best, resolution) =>
+          (target - resolution.pixels).abs() < (target - best.pixels).abs()
+          ? resolution
+          : best,
+    );
+  }
+}
+
+/// Returns the lowercase extension of [url] without its query string, or `''`.
+String videoUrlExtension(String url) {
+  final String clean = url.split('?').first;
+  final int dot = clean.lastIndexOf('.');
+  final int slash = clean.lastIndexOf('/');
+  return dot == -1 || dot < slash ? '' : clean.substring(dot + 1).toLowerCase();
+}
+
+/// Formats a variant entry for quality pickers (e.g. `1280x720 · mp4`).
+String videoVariantLabel(String key, String url) {
+  final String ext = videoUrlExtension(url);
+  return ext.isEmpty ? key : '$key · $ext';
 }

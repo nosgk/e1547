@@ -83,47 +83,105 @@ class TagInput extends StatelessWidget {
           maxLines: maxLines,
           cutoutForFab: cutoutForFab ?? true,
           onSelected: (suggestion) {
-            List<String> tags = controller.text.split(' ');
-            int selection = findTag(tags, controller.selection.extent.offset);
+            final List<String> tags = controller.text.split(' ');
+            if (tags.isEmpty) return;
+            final int offset = controller.selection.isValid
+                ? controller.selection.extentOffset.clamp(
+                    0,
+                    controller.text.length,
+                  )
+                : controller.text.length;
+            final int selection = findTag(tags, offset);
+            if (selection < 0 || selection >= tags.length) return;
             tags[selection] = suggestion.name;
-            final String text = tags.join(' ');
-            controller.text = suggestion.complete ? '$text ' : text;
-            controller.setFocusToEnd();
+            final bool isLast = selection == tags.length - 1;
+            final String joined = tags.join(' ');
+            final String next = suggestion.complete && isLast
+                ? '$joined '
+                : joined;
+            int caret = 0;
+            for (int i = 0; i <= selection; i++) {
+              caret += tags[i].length;
+              if (i < selection) caret += 1;
+            }
+            if (suggestion.complete &&
+                caret < next.length &&
+                next[caret] == ' ') {
+              caret += 1;
+            }
+            controller.value = TextEditingValue(
+              text: next,
+              selection: TextSelection.collapsed(offset: caret),
+            );
           },
-          itemBuilder: (context, value) => Row(
-            children: [
-              Container(
-                color: TagCategory.values
-                    .firstWhereOrNull((e) => e.id == value.category)
-                    ?.colorFor(Theme.of(context).brightness),
-                height: 54,
-                width: 5,
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    value.name,
-                    style: const TextStyle(fontSize: 16),
-                    overflow: TextOverflow.ellipsis,
-                  ),
+          itemBuilder: (context, value) {
+            final ThemeData theme = Theme.of(context);
+            final Color? accent = TagCategory.values
+                .firstWhereOrNull((e) => e.id == value.category)
+                ?.colorFor(theme.brightness);
+            return ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 46),
+              child: IntrinsicHeight(
+                child: Row(
+                  children: [
+                    Container(
+                      color: accent ?? theme.colorScheme.primary,
+                      width: 4,
+                    ),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              value.name,
+                              style: const TextStyle(fontSize: 15),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (value.label case final String label)
+                              Text(
+                                label,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: dimTextColor(context, 0.72),
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (value.count case final int count)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 14),
+                        child: Text(
+                          NumberFormat.compact().format(count),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: dimTextColor(context, 0.7),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
-              if (value.count case final int count)
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Text(
-                    NumberFormat.decimalPattern().format(count),
-                    style: const TextStyle(fontSize: 16),
-                  ),
-                ),
-            ],
-          ),
+            );
+          },
           suggestionsCallback: (pattern) async {
             final client = context.read<Client>();
-            List<String> tags = controller.text.split(' ');
-            int selection = findTag(tags, controller.selection.extent.offset);
-            String tag = tags[selection];
+            final List<String> tags = controller.text.split(' ');
+            final int offset = controller.selection.isValid
+                ? controller.selection.extentOffset.clamp(
+                    0,
+                    controller.text.length,
+                  )
+                : controller.text.length;
+            final int selection = findTag(tags, offset);
+            final String tag = tags[selection];
             if (tag.isEmpty) return [];
             return suggestTerm(client, tag, category: category);
           },

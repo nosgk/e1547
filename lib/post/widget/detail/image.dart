@@ -56,7 +56,7 @@ class PostDetailVideo extends StatelessWidget {
               left: 0,
               right: 0,
               bottom: 0,
-              child: InlineVideoBar(player: player),
+              child: InlineVideoBar(player: player, post: post),
             ),
         ],
       ),

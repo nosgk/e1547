@@ -9,6 +9,7 @@ import 'package:e1547/identity/identity.dart';
 import 'package:e1547/logs/logs.dart';
 import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
+import 'package:e1547/tag/tag.dart';
 import 'package:e1547/translate/translate.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_sub/flutter_sub.dart';
@@ -133,6 +134,19 @@ class SettingsPage extends StatelessWidget {
                         },
                       );
                     },
+                  ),
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: settings.personalizedRecommendations,
+                  builder: (context, value, child) => SwitchListTile(
+                    title: Text('Personalized recommendations'.tr),
+                    subtitle: Text(
+                      'Recommend posts locally based on follows and history'.tr,
+                    ),
+                    secondary: const Icon(Icons.auto_awesome),
+                    value: value,
+                    onChanged: (value) =>
+                        settings.personalizedRecommendations.value = value,
                   ),
                 ),
                 const Divider(),
@@ -594,6 +608,32 @@ class SettingsPage extends StatelessWidget {
                 SectionHeader(
                   indent: SectionHeader.listTileIndent,
                   title: 'Translation'.tr,
+                ),
+                ValueListenableBuilder<bool>(
+                  valueListenable: settings.tagDictionaryEnabled,
+                  builder: (context, value, child) => AnimatedBuilder(
+                    animation: TagDictionary.instance,
+                    builder: (context, child) {
+                      final int count = TagDictionary.instance.count;
+                      return SwitchListTile(
+                        title: Text('Offline tag dictionary'.tr),
+                        subtitle: Text(
+                          count > 0
+                              ? 'Built-in Chinese tag meanings ({count} entries)'
+                                    .trArgs({'count': '$count'})
+                              : 'Built-in Chinese tag meanings and search'.tr,
+                        ),
+                        secondary: const Icon(Icons.menu_book_outlined),
+                        value: value,
+                        onChanged: (enabled) {
+                          settings.tagDictionaryEnabled.value = enabled;
+                          if (enabled) {
+                            unawaited(TagDictionary.instance.ensureLoaded());
+                          }
+                        },
+                      );
+                    },
+                  ),
                 ),
                 ValueListenableBuilder<bool>(
                   valueListenable: settings.translateEnabled,

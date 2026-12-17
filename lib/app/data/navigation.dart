@@ -21,6 +21,7 @@ final List<RouterDrawerDestination> rootDestintations = [
     icon: const Icon(Icons.home),
     builder: (context) => const HomePage(),
     unique: true,
+    tab: true,
     group: _drawerSearchGroup,
   ),
   NamedRouterDrawerDestination(
@@ -29,6 +30,16 @@ final List<RouterDrawerDestination> rootDestintations = [
     icon: const Icon(Icons.whatshot),
     builder: (context) => const HotPage(),
     unique: true,
+    tab: true,
+    group: _drawerSearchGroup,
+  ),
+  NamedRouterDrawerDestination(
+    path: '/for_you',
+    name: 'For you',
+    icon: const Icon(Icons.auto_awesome),
+    builder: (context) => const ForYouPage(),
+    unique: true,
+    tab: true,
     group: _drawerSearchGroup,
   ),
   NamedRouterDrawerDestination(
@@ -36,6 +47,8 @@ final List<RouterDrawerDestination> rootDestintations = [
     name: 'Search',
     icon: const Icon(Icons.search),
     builder: (context) => const PostsPage(),
+    unique: true,
+    tab: true,
     group: _drawerSearchGroup,
   ),
   NamedRouterDrawerDestination(
@@ -57,7 +70,7 @@ final List<RouterDrawerDestination> rootDestintations = [
   NamedRouterDrawerDestination(
     path: '/subscriptions',
     name: 'Subscriptions',
-    icon: const Icon(Icons.person_add),
+    icon: const FollowUnseenDot(child: Icon(Icons.person_add)),
     builder: (context) => const FollowsSubscriptionsPage(),
     unique: true,
     group: _drawerFollowsGroup,

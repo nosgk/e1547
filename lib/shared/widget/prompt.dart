@@ -105,9 +105,19 @@ class PromptActionController extends ActionController {
         },
       ).then((_) => close());
     } else {
-      final sheetController = Scaffold.of(
-        context,
-      ).showBottomSheet((context) => build(context, child));
+      final sheetController = Scaffold.of(context).showBottomSheet(
+        (context) => SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: build(context, child),
+          ),
+        ),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        clipBehavior: Clip.antiAlias,
+      );
       _route = _PromptActionSheet(sheetController);
       return sheetController.closed.then((_) => close());
     }

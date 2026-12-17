@@ -1,4 +1,5 @@
 import 'package:e1547/client/client.dart';
+import 'package:e1547/follow/follow.dart';
 import 'package:e1547/post/post.dart';
 import 'package:e1547/query/query.dart';
 import 'package:e1547/settings/settings.dart';
@@ -37,10 +38,29 @@ class HomePage extends StatelessWidget {
                     items: state.data?.pages.expand((p) => p).toList(),
                     keyOf: (post) => post.id,
                     child: AdaptiveScaffold(
-                      appBar: const PostSelectionAppBar(
+                      appBar: PostSelectionAppBar(
                         child: DefaultAppBar(
-                          title: Center(child: AppIcon()),
-                          actions: [ContextDrawerButton()],
+                          leading: const FollowUnseenDrawerButton(),
+                          title:
+                              TagMap(
+                                context
+                                    .watch<PostParamsController>()
+                                    .value
+                                    .tags,
+                              ).isNotEmpty
+                              ? const Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    PostPageTitle(),
+                                    PostSearchCount(),
+                                  ],
+                                )
+                              : const Center(child: AppIcon()),
+                          actions: const [
+                            PostsPageFilterButton(),
+                            PostsContextDrawerButton(),
+                          ],
                         ),
                       ),
                       floatingActionButton: const PostsPageFab(),

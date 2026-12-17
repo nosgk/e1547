@@ -197,12 +197,14 @@ const int suggestionMinLength = 3;
 class TagSuggestion {
   const TagSuggestion({
     required this.name,
+    this.label,
     this.category,
     this.count,
     this.complete = true,
   });
 
   final String name;
+  final String? label;
   final int? category;
   final int? count;
   final bool complete;
