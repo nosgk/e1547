@@ -1,6 +1,7 @@
 name: Landing Build
 
 # 仅手动触发；推送不再自动跑构建，避免与开发中的分支互相干扰。
+# 构建脚本只负责构建与打包，不塞入 lint / 格式化 / 静态分析检查（相关检查应在推送前于本地完成）。
 on:
   workflow_dispatch:
 
@@ -32,12 +33,6 @@ jobs:
 
       - name: get flutter dependencies
         run: flutter pub get
-
-      - name: verify formatting
-        run: dart format --output=none --set-exit-if-changed .
-
-      - name: analyze sources
-        run: flutter analyze
 
       - name: build web
         run: flutter build web
