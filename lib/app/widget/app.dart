@@ -22,10 +22,12 @@ class App extends StatelessWidget {
     return AppInit(
       child: MultiProvider(
         providers: [
+          ValueListenableProvider<ProxyConfig?>.value(value: systemProxy),
           const WindowProvider(),
           AppInfoClientProvider(),
           ClientFactoryProvider(),
           SettingsProvider(),
+          BiometricsWatcherProvider(),
           VideoServiceProvider(),
           AdaptiveScaffoldScope(),
           DefaultRouteObserver(),
@@ -79,50 +81,57 @@ class App extends StatelessWidget {
                         ],
                         routes: context.watch<RouterDrawerController>().routes,
                         builder: (context, child) => ThemedSkeletons(
-                          child: WindowFrame(
-                            child: WindowShortcuts(
-                              navigatorKey: navigatorKey,
-                              child: SecureDisplay(
-                                child: LockScreen(
-                                  child: LoadingShell(
-                                    child: MultiProvider(
-                                      providers: [
-                                        IdentityClientProvider(),
-                                        TraitsClientProvider(),
-                                        ClientProvider(),
-                                        FileCacheProvider(),
-                                        MediaCacheProvider(),
-                                        TasksControllerProvider(),
-                                      ],
-                                      child: LoadingCore(
-                                        child: OnboardingGate(
-                                          child: AccountConnector(
-                                            navigatorKey: navigatorKey,
-                                            child: FollowConnector(
-                                              child: AppLinkHandler(
-                                                navigatorKey: navigatorKey,
-                                                child: NotificationHandler(
-                                                  child: NotificationOpener(
-                                                    navigatorKey: navigatorKey,
-                                                    child: FollowNotificationConnector(
-                                                      // Fork: the download
-                                                      // progress notifier needs
-                                                      // TasksController, which
-                                                      // upstream mounts below
-                                                      // NotificationHandler.
-                                                      child: Builder(
-                                                        builder: (context) =>
-                                                            DownloadProgressNotifier(
-                                                              notifications:
-                                                                  NotificationHandler.of(
-                                                                    context,
-                                                                  ).notifications,
-                                                              child: AppBubbleOverlay(
-                                                                navigatorKey:
-                                                                    navigatorKey,
-                                                                child: child!,
-                                                              ),
+                          child: EyeCareOverlay(
+                            child: WindowFrame(
+                              child: WindowShortcuts(
+                                navigatorKey: navigatorKey,
+                                child: SecureDisplay(
+                                  child: LockScreen(
+                                    navigatorKey: navigatorKey,
+                                    child: LoadingShell(
+                                      child: MultiProvider(
+                                        providers: [
+                                          IdentityClientProvider(),
+                                          TraitsClientProvider(),
+                                          ClientProvider(),
+                                          FileCacheProvider(),
+                                          MediaCacheProvider(),
+                                          TasksControllerProvider(),
+                                        ],
+                                        child: LoadingCore(
+                                          child: OnboardingGate(
+                                            child: AccountConnector(
+                                              navigatorKey: navigatorKey,
+                                              child: FollowConnector(
+                                                child: AppLinkHandler(
+                                                  navigatorKey: navigatorKey,
+                                                  child: NotificationHandler(
+                                                    child: NotificationOpener(
+                                                      navigatorKey:
+                                                          navigatorKey,
+                                                      child: FollowNotificationConnector(
+                                                        // Fork: the download
+                                                        // progress notifier needs
+                                                        // TasksController, which
+                                                        // upstream mounts below
+                                                        // NotificationHandler.
+                                                        child: Builder(
+                                                          builder: (context) => DownloadProgressNotifier(
+                                                            notifications:
+                                                                NotificationHandler.of(
+                                                                  context,
+                                                                ).notifications,
+                                                            child: AppBubbleOverlay(
+                                                              navigatorKey:
+                                                                  navigatorKey,
+                                                              child:
+                                                                  LayoutMirrorScope(
+                                                                    child:
+                                                                        child!,
+                                                                  ),
                                                             ),
+                                                          ),
+                                                        ),
                                                       ),
                                                     ),
                                                   ),

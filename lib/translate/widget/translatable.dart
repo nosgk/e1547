@@ -23,6 +23,7 @@ TranslationConfig translationConfigFromSettings(
   service.retryCount = settings.translateRetryCount.value;
   TranslationCache.instance.limit = settings.translateCacheLimit.value;
   final provider = settings.translateProvider.value;
+  final String storedProfile = _storedProfileString(settings, provider);
   return TranslationConfig(
     provider: provider,
     targetLanguage: settings.translateTargetLanguage.value,
@@ -33,9 +34,20 @@ TranslationConfig translationConfigFromSettings(
     userPrompt: settings.translateUserPrompt.value,
     azureApiKey: settings.translateAzureKey.value,
     singleRequest: singleRequest,
+    hasCustomProfile: storedProfile.trim().isNotEmpty,
     profile: profileFromSettings(settings, provider),
   );
 }
+
+String _storedProfileString(Settings settings, TranslationProvider provider) =>
+    switch (provider) {
+      TranslationProvider.google => settings.translateProfileGoogle.value,
+      TranslationProvider.googleChrome =>
+        settings.translateProfileGoogleChrome.value,
+      TranslationProvider.microsoft => settings.translateProfileMicrosoft.value,
+      TranslationProvider.azure => settings.translateProfileAzure.value,
+      TranslationProvider.openai => settings.translateProfileOpenai.value,
+    };
 
 /// Reads the stored HTTP request profile of [provider], falling back to the
 /// provider preset when nothing (valid) is stored.
@@ -43,14 +55,7 @@ TranslationRequestProfile profileFromSettings(
   Settings settings,
   TranslationProvider provider,
 ) {
-  final stored = switch (provider) {
-    TranslationProvider.google => settings.translateProfileGoogle.value,
-    TranslationProvider.googleChrome =>
-      settings.translateProfileGoogleChrome.value,
-    TranslationProvider.microsoft => settings.translateProfileMicrosoft.value,
-    TranslationProvider.azure => settings.translateProfileAzure.value,
-    TranslationProvider.openai => settings.translateProfileOpenai.value,
-  };
+  final stored = _storedProfileString(settings, provider);
   return TranslationRequestProfile.tryDecode(stored) ??
       defaultRequestProfile(provider);
 }
@@ -190,7 +195,10 @@ void translateEntry(BuildContext context, TranslationEntry entry) {
     entry.expand();
     return;
   }
-  entry.translate(translationConfigFromSettings(context.read<Settings>()));
+  entry.translate(
+    translationConfigFromSettings(context.read<Settings>()),
+    manual: true,
+  );
 }
 
 /// Maps internal translation errors to localized messages.

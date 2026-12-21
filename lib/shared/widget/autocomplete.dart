@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -72,6 +73,9 @@ class AutocompleteTextField<T> extends StatelessWidget {
         textInputAction: textInputAction ?? TextInputAction.search,
         readOnly: readOnly,
         enableIMEPersonalizedLearning: !private,
+        keyboardType: private && PrivateTextFields.strictOf(context)
+            ? TextInputType.visiblePassword
+            : null,
         maxLines: maxLines,
       ),
       decorationBuilder: (context, child) {
@@ -90,7 +94,9 @@ class AutocompleteTextField<T> extends StatelessWidget {
 
         if (cutoutForFab && hasFab) {
           return ClipPath.shape(
-            shape: const AutocompleteCutout(),
+            shape: AutocompleteCutout(
+              right: Handedness.of(context) != Handedness.left,
+            ),
             child: result,
           );
         }
@@ -123,7 +129,9 @@ class AutocompleteTextField<T> extends StatelessWidget {
 /// This is used to make space for a [FloatingActionButton].
 /// This is a crude implementation and does not respect different [FloatingActionButton] positions or sizes.
 class AutocompleteCutout extends ShapeBorder {
-  const AutocompleteCutout();
+  const AutocompleteCutout({this.right = true});
+
+  final bool right;
 
   @override
   EdgeInsetsGeometry get dimensions => EdgeInsets.zero;
@@ -141,13 +149,13 @@ class AutocompleteCutout extends ShapeBorder {
     double radius = width / 2 + padding;
 
     final rectPath = Path()..addRect(rect);
+    final double centerX = right
+        ? rect.right - radius - edgeDistance + padding
+        : rect.left + radius + edgeDistance - padding;
     final notchPath = Path()
       ..addOval(
         Rect.fromCircle(
-          center: Offset(
-            rect.right - radius - edgeDistance + padding,
-            rect.bottom + offset,
-          ),
+          center: Offset(centerX, rect.bottom + offset),
           radius: radius,
         ),
       );

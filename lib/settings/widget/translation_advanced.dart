@@ -137,6 +137,14 @@ class _AdvancedRequestSettingsPageState
 
   TranslationConfig _buildConfig() {
     final settings = context.read<Settings>();
+    final String stored = switch (widget.provider) {
+      TranslationProvider.google => settings.translateProfileGoogle.value,
+      TranslationProvider.googleChrome =>
+        settings.translateProfileGoogleChrome.value,
+      TranslationProvider.microsoft => settings.translateProfileMicrosoft.value,
+      TranslationProvider.azure => settings.translateProfileAzure.value,
+      TranslationProvider.openai => settings.translateProfileOpenai.value,
+    };
     return TranslationConfig(
       provider: widget.provider,
       targetLanguage: settings.translateTargetLanguage.value,
@@ -146,6 +154,7 @@ class _AdvancedRequestSettingsPageState
       systemPrompt: settings.translateSystemPrompt.value,
       userPrompt: settings.translateUserPrompt.value,
       azureApiKey: settings.translateAzureKey.value,
+      hasCustomProfile: stored.trim().isNotEmpty,
       profile: _profile,
     );
   }
@@ -495,6 +504,32 @@ class _AdvancedRequestSettingsPageState
                 ],
               ),
             ),
+            if (isCleartextHttpUrl(_profile.url))
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 16,
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Unencrypted HTTP endpoint: API keys and text are sent in plaintext.'
+                            .tr,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             _KvEditor(
               title: 'Query parameters'.tr,
               initialRows: _profile.query,

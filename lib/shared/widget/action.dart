@@ -84,7 +84,12 @@ class ControlledTextField extends StatelessWidget {
       builder: (context, controller, submit) => TextField(
         controller: controller,
         enableIMEPersonalizedLearning: !PrivateTextFields.of(context),
-        keyboardType: keyboardType,
+        keyboardType:
+            PrivateTextFields.of(context) &&
+                PrivateTextFields.strictOf(context) &&
+                keyboardType == null
+            ? TextInputType.visiblePassword
+            : keyboardType,
         autofocus: true,
         inputFormatters: inputFormatters,
         onSubmitted: submit,

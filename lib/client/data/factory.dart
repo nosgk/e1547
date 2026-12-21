@@ -1,6 +1,7 @@
 import 'package:e1547/app/app.dart';
 import 'package:e1547/client/client.dart';
 import 'package:e1547/identity/identity.dart';
+import 'package:e1547/shared/shared.dart';
 import 'package:e1547/traits/traits.dart';
 import 'package:flutter/foundation.dart';
 
@@ -20,10 +21,11 @@ const String _e621Host = 'https://e621.net';
 const String _e926Host = 'https://e926.net';
 
 class ClientFactory {
-  Client create(ClientConfig config) => Client(
+  Client create(ClientConfig config, {ProxyConfig? proxy}) => Client(
     identity: config.identity,
     traits: config.traits,
     storage: config.storage,
+    proxy: proxy,
   );
 
   IdentityRequest createDefaultIdentity() {

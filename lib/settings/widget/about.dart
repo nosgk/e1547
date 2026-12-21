@@ -156,6 +156,11 @@ class AboutLogo extends StatelessWidget {
               clipBehavior: Clip.antiAlias,
               child: InkWell(
                 onTap: () => Share.clipboard(context, fullVersion),
+                onLongPress: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (context) => const DiagnosticsPage(),
+                  ),
+                ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
@@ -464,6 +469,14 @@ class AboutCredits extends StatelessWidget {
           onTap: () => launch('https://sleazyfork.org/en/scripts/554343'),
         ),
         const Divider(height: 1),
+        ListTile(
+          leading: aboutIcon(FontAwesomeIcons.stethoscope, compact: true),
+          title: Text('Diagnostics'.tr),
+          subtitle: Text('App, device, and preference summary'.tr),
+          onTap: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (context) => const DiagnosticsPage()),
+          ),
+        ),
         ListTile(
           leading: aboutIcon(FontAwesomeIcons.scaleBalanced, compact: true),
           title: Text('Open-source licenses'.tr),

@@ -183,6 +183,45 @@ class _TranslationSettingsPageState extends State<TranslationSettingsPage> {
                         label: 'Base URL'.tr,
                         defaultValue: kDefaultOpenAiBaseUrl,
                       ),
+                      ValueListenableBuilder<String>(
+                        valueListenable: settings.translateBaseUrl,
+                        builder: (context, rawUrl, child) {
+                          final String url = rawUrl.trim().isEmpty
+                              ? kDefaultOpenAiBaseUrl
+                              : rawUrl;
+                          if (!isCleartextHttpUrl(url)) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 16,
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Unencrypted HTTP endpoint: API keys and text are sent in plaintext.'
+                                        .tr,
+                                    style: Theme.of(context).textTheme.bodySmall
+                                        ?.copyWith(
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.error,
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                       const _ModelSettingTile(),
                       _SettingTextField(
                         setting: settings.translateSystemPrompt,

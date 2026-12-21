@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
+import 'package:e1547/shared/shared.dart';
 import 'package:e1547/translate/data/cache.dart';
+import 'package:e1547/translate/data/markup.dart';
 import 'package:e1547/translate/data/profile.dart';
 import 'package:e1547/translate/data/translate.dart';
 import 'package:flutter/foundation.dart';
-import 'package:native_dio_adapter/native_dio_adapter.dart';
 
 /// Result of a successful translation.
 typedef TranslationResult = ({String text, String providerLabel});
@@ -29,42 +30,40 @@ class TranslationProbe {
     this.requestBody,
   });
 
-  /// HTTP status code, when a response arrived.
   final int? status;
-
-  /// Wall-clock duration of the request in milliseconds.
   final int elapsedMs;
-
-  /// Translation extracted by the parse rule, on success.
   final String? parsed;
-
-  /// Raw response body, for inspection.
   final String? rawBody;
-
-  /// Raw response headers ("HTTP 200 OK" plus one "key: value" per line),
-  /// when a response arrived.
   final String? responseHeaders;
-
-  /// User-presentable error message, on failure.
   final String? error;
-
-  /// Extra error context (HTTP status, server excerpt).
   final String? errorDetail;
-
-  /// The exact request that was sent.
   final String? requestMethod;
   final String? requestUrl;
   final Map<String, String> requestHeaders;
   final String? requestBody;
 }
 
+class _InflightRequest {
+  _InflightRequest(this.future, this.cancelToken);
+
+  final Future<String> future;
+  final CancelToken cancelToken;
+  int callers = 1;
+}
+
+class _CircuitState {
+  const _CircuitState(this.until, this.error);
+
+  final DateTime until;
+  final TranslationException error;
+}
+
 /// App-wide online translation service.
 ///
-/// Every provider — built-in or user-configured — runs through one generic
-/// executor driven by a [TranslationRequestProfile]. The profile describes
-/// the complete HTTP request (method, URL, query, headers, body) and how to
-/// extract the translation from the response; nothing is added or changed
-/// behind the user's back.
+/// Built-in and user-configured HTTP profiles run through a unified executor
+/// with DText [MarkupProtector] preservation, Microsoft Edge keyless JWT auth,
+/// proxy awareness, failure classification / circuit-breaking, and in-flight
+/// cancellation.
 class TranslationService {
   TranslationService._() {
     _dio = Dio(
@@ -73,12 +72,24 @@ class TranslationService {
         validateStatus: (status) => true,
       ),
     );
-    _dio.httpClientAdapter = NativeAdapter();
+    _lastProxy = systemProxy.value;
+    _dio.httpClientAdapter = proxyAwareAdapter(_lastProxy);
   }
 
   static final TranslationService instance = TranslationService._();
 
+  static const String _edgeAuthUrl =
+      'https://edge.microsoft.com/translate/auth';
+  static const String _edgeTranslateUrl =
+      'https://api-edge.cognitive.microsofttranslator.com/translate';
+  static const String _edgeUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0';
+
   late final Dio _dio;
+  ProxyConfig? _lastProxy;
+  String? _edgeToken;
+  DateTime? _edgeTokenExpiresAt;
 
   // --- performance & rate limiting -------------------------------------------
 
@@ -91,59 +102,123 @@ class TranslationService {
 
   int _inFlight = 0;
   final List<Completer<void>> _slotWaiters = [];
-  final Map<String, Future<String>> _inflight = {};
+  final Map<String, _InflightRequest> _inflight = {};
+  final Map<String, _CircuitState> _circuits = {};
   DateTime _lastRequestStart = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// Maximum number of translation requests in flight at the same time.
   int get maxConcurrency => _maxConcurrency;
   set maxConcurrency(int value) => _maxConcurrency = value < 1 ? 1 : value;
 
-  /// Minimum interval between two request starts, in milliseconds.
   int get requestIntervalMs => _intervalMs;
   set requestIntervalMs(int value) => _intervalMs = value < 0 ? 0 : value;
 
-  /// Per-request timeout in seconds.
   int get requestTimeoutSeconds => _timeoutSeconds;
   set requestTimeoutSeconds(int value) =>
       _timeoutSeconds = value < 1 ? kDefaultTranslateTimeoutSeconds : value;
 
-  /// Maximum characters sent in one request; 0 = unlimited.
   int get maxTextLength => _maxTextLength;
   set maxTextLength(int value) => _maxTextLength = value < 0 ? 0 : value;
 
-  /// Maximum newline-separated paragraphs per request; 0 = unlimited.
   int get maxParagraphs => _maxParagraphs;
   set maxParagraphs(int value) => _maxParagraphs = value < 0 ? 0 : value;
 
-  /// Automatic retries per failed chunk request (timeout, empty response,
-  /// server error, …); 0 = fail after the first attempt.
   int get retryCount => _retryCount;
   set retryCount(int value) => _retryCount = value < 0 ? 0 : value;
 
   Duration get _timeout => Duration(seconds: _timeoutSeconds);
 
-  /// Takes a concurrency slot, waiting until one frees up.
-  Future<void> _acquireSlot() async {
+  void _syncProxy() {
+    final ProxyConfig? current = systemProxy.value;
+    if (current == _lastProxy) return;
+    final HttpClientAdapter old = _dio.httpClientAdapter;
+    _dio.httpClientAdapter = proxyAwareAdapter(current);
+    _lastProxy = current;
+    old.close();
+  }
+
+  /// Clears any tripped circuit breaker state (e.g., for testing or reset).
+  void resetCircuits() => _circuits.clear();
+
+  String _circuitKey(TranslationConfig config) => switch (config.provider) {
+    TranslationProvider.openai =>
+      'openai|${config.baseUrl}|${config.apiKey.hashCode}',
+    TranslationProvider.azure => 'azure|${config.azureApiKey.hashCode}',
+    _ => config.provider.name,
+  };
+
+  void _checkCircuit(TranslationConfig config, {required bool bypass}) {
+    if (bypass) return;
+    final String key = _circuitKey(config);
+    final _CircuitState? state = _circuits[key];
+    if (state == null) return;
+    if (DateTime.now().isBefore(state.until)) {
+      throw state.error;
+    }
+    _circuits.remove(key);
+  }
+
+  void _recordCircuitFailure(
+    TranslationConfig config,
+    TranslationException error,
+  ) {
+    final Duration? cooldown = switch (error.kind) {
+      TranslationFailureKind.auth => const Duration(seconds: 60),
+      TranslationFailureKind.quota => const Duration(seconds: 30),
+      _ => null,
+    };
+    if (cooldown == null) return;
+    _circuits[_circuitKey(config)] = _CircuitState(
+      DateTime.now().add(cooldown),
+      error,
+    );
+  }
+
+  void _recordCircuitSuccess(TranslationConfig config) {
+    _circuits.remove(_circuitKey(config));
+  }
+
+  Future<void> _acquireSlot([CancelToken? cancelToken]) async {
+    if (cancelToken?.isCancelled ?? false) {
+      throw const TranslationException(
+        'request cancelled',
+        kind: TranslationFailureKind.cancelled,
+      );
+    }
     if (_inFlight < _maxConcurrency) {
       _inFlight++;
       return;
     }
     final completer = Completer<void>();
     _slotWaiters.add(completer);
+    if (cancelToken != null) {
+      unawaited(
+        cancelToken.whenCancel.then((_) {
+          if (_slotWaiters.remove(completer) && !completer.isCompleted) {
+            completer.completeError(
+              const TranslationException(
+                'request cancelled',
+                kind: TranslationFailureKind.cancelled,
+              ),
+            );
+          }
+        }),
+      );
+    }
     await completer.future;
   }
 
-  /// Hands the slot to the next waiter or gives it back.
   void _releaseSlot() {
-    if (_slotWaiters.isNotEmpty) {
-      _slotWaiters.removeAt(0).complete();
-      return;
+    while (_slotWaiters.isNotEmpty) {
+      final Completer<void> next = _slotWaiters.removeAt(0);
+      if (!next.isCompleted) {
+        next.complete();
+        return;
+      }
     }
-    _inFlight--;
+    if (_inFlight > 0) _inFlight--;
   }
 
-  /// Enforces the configured minimum interval between request starts.
-  Future<void> _awaitInterval() async {
+  Future<void> _awaitInterval([CancelToken? cancelToken]) async {
     if (_intervalMs <= 0) {
       _lastRequestStart = DateTime.now();
       return;
@@ -153,6 +228,12 @@ class TranslationService {
         DateTime.now().difference(_lastRequestStart).inMilliseconds;
     if (wait > 0) {
       await Future<void>.delayed(Duration(milliseconds: wait));
+      if (cancelToken?.isCancelled ?? false) {
+        throw const TranslationException(
+          'request cancelled',
+          kind: TranslationFailureKind.cancelled,
+        );
+      }
     }
     _lastRequestStart = DateTime.now();
   }
@@ -161,15 +242,27 @@ class TranslationService {
 
   /// Translates [text] with the given [config].
   ///
-  /// Returns the translated text plus a short provider label for the
-  /// "translated by" caption. Throws [TranslationException] with a
-  /// user-presentable message on failure.
+  /// When `config.singleRequest` is false, DText markup, Textile headings/lists,
+  /// and bare ID links are protected with [MarkupProtector] and restored after
+  /// translation. Pass [cancelToken] to abort an in-flight request when its
+  /// caller disposes.
   Future<TranslationResult> translate({
     required String text,
     required TranslationConfig config,
+    CancelToken? cancelToken,
+    bool bypassCircuit = false,
   }) async {
     if (text.trim().isEmpty) {
-      throw const TranslationException('nothing to translate');
+      throw const TranslationException(
+        'nothing to translate',
+        kind: TranslationFailureKind.structure,
+      );
+    }
+    if (cancelToken?.isCancelled ?? false) {
+      throw const TranslationException(
+        'request cancelled',
+        kind: TranslationFailureKind.cancelled,
+      );
     }
 
     final cache = TranslationCache.instance;
@@ -180,26 +273,102 @@ class TranslationService {
       return (text: cached, providerLabel: _providerLabel(config));
     }
 
-    // Bulk surfaces (tag translation) often request identical texts
-    // concurrently; coalesce them into one request.
-    final inflight = _inflight[cacheKey];
-    if (inflight != null) {
-      final result = await inflight;
-      return (text: result, providerLabel: _providerLabel(config));
+    _checkCircuit(config, bypass: bypassCircuit);
+
+    final _InflightRequest? existing = _inflight[cacheKey];
+    if (existing != null) {
+      existing.callers++;
+      return _awaitInflight(existing, config, cancelToken);
     }
-    final future = _runProfile(text, config, null);
-    _inflight[cacheKey] = future;
-    try {
-      final result = await future;
-      cache.put(cacheKey, result);
-      return (text: result, providerLabel: _providerLabel(config));
-    } finally {
-      _inflight.remove(cacheKey);
-    }
+
+    final CancelToken sharedToken = CancelToken();
+    final Future<String> future = _executeTranslation(
+      text,
+      config,
+      null,
+      cancelToken: sharedToken,
+    );
+    final entry = _InflightRequest(future, sharedToken);
+    _inflight[cacheKey] = entry;
+
+    unawaited(
+      future.then(
+        (result) {
+          cache.put(cacheKey, result);
+          _recordCircuitSuccess(config);
+          if (identical(_inflight[cacheKey], entry)) {
+            _inflight.remove(cacheKey);
+          }
+        },
+        onError: (Object error) {
+          if (error is TranslationException) {
+            _recordCircuitFailure(config, error);
+          }
+          if (identical(_inflight[cacheKey], entry)) {
+            _inflight.remove(cacheKey);
+          }
+        },
+      ),
+    );
+
+    return _awaitInflight(entry, config, cancelToken);
   }
 
-  /// Cache key of one translation. The AI model is part of the key so
-  /// switching models does not serve results attributed to another model.
+  Future<TranslationResult> _awaitInflight(
+    _InflightRequest entry,
+    TranslationConfig config,
+    CancelToken? callerToken,
+  ) async {
+    if (callerToken == null) {
+      final String result = await entry.future;
+      return (text: result, providerLabel: _providerLabel(config));
+    }
+    final completer = Completer<TranslationResult>();
+    bool callerReleased = false;
+    void releaseCaller() {
+      if (callerReleased) return;
+      callerReleased = true;
+      entry.callers--;
+      if (entry.callers <= 0 && !entry.cancelToken.isCancelled) {
+        entry.cancelToken.cancel('all callers cancelled');
+      }
+    }
+
+    unawaited(
+      callerToken.whenCancel.then((_) {
+        releaseCaller();
+        if (!completer.isCompleted) {
+          completer.completeError(
+            const TranslationException(
+              'request cancelled',
+              kind: TranslationFailureKind.cancelled,
+            ),
+          );
+        }
+      }),
+    );
+
+    unawaited(
+      entry.future.then(
+        (value) {
+          if (!completer.isCompleted) {
+            completer.complete((
+              text: value,
+              providerLabel: _providerLabel(config),
+            ));
+          }
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!completer.isCompleted) {
+            completer.completeError(error, stack);
+          }
+        },
+      ),
+    );
+
+    return completer.future;
+  }
+
   String _cacheKey(TranslationConfig config, String text) => [
     config.provider.name,
     if (config.provider == TranslationProvider.openai) config.model else '',
@@ -207,11 +376,14 @@ class TranslationService {
     text,
   ].join('|');
 
-  /// Lists model ids from an OpenAI-compatible `/models` endpoint.
   Future<List<String>> fetchModels(TranslationConfig config) async {
     if (config.apiKey.trim().isEmpty) {
-      throw const TranslationException('no API key configured');
+      throw const TranslationException(
+        'no API key configured',
+        kind: TranslationFailureKind.auth,
+      );
     }
+    _syncProxy();
     final headers = {
       'Authorization': 'Bearer ${config.apiKey}',
       'Accept': 'application/json',
@@ -224,14 +396,20 @@ class TranslationService {
       _validateStatus(response);
       final data = response.data;
       if (data is! Map || data['data'] is! List) {
-        throw const TranslationException('unexpected response format');
+        throw const TranslationException(
+          'unexpected response format',
+          kind: TranslationFailureKind.structure,
+        );
       }
       final models = [
         for (final model in data['data'] as List)
           if (model is Map && model['id'] is String) model['id'] as String,
       ]..sort();
       if (models.isEmpty) {
-        throw const TranslationException('no models returned');
+        throw const TranslationException(
+          'no models returned',
+          kind: TranslationFailureKind.structure,
+        );
       }
       return models;
     } on TranslationException {
@@ -243,15 +421,12 @@ class TranslationService {
     }
   }
 
-  /// Runs one request exactly like [translate] would, but captures the
-  /// rendered request, the raw response and the parse outcome instead of
-  /// throwing. Used by the request configurator's test panel. Diagnostics
-  /// want the raw failure, so this never retries.
+  /// Runs one request without retries for diagnostic inspection.
   Future<TranslationProbe> probe(TranslationConfig config, String text) async {
     final log = _ProbeLog();
     final watch = Stopwatch()..start();
     try {
-      final parsed = await _runProfile(text, config, log, retry: false);
+      final parsed = await _executeTranslation(text, config, log, retry: false);
       watch.stop();
       return TranslationProbe(
         status: log.status,
@@ -303,6 +478,216 @@ class TranslationService {
   };
 
   // ---------------------------------------------------------------------------
+  // Execution pipeline (MarkupProtector + Edge keyless / generic profile)
+  // ---------------------------------------------------------------------------
+
+  Future<String> _executeTranslation(
+    String text,
+    TranslationConfig config,
+    _ProbeLog? log, {
+    bool retry = true,
+    CancelToken? cancelToken,
+  }) async {
+    _syncProxy();
+    final MarkupProtector? protector = config.singleRequest
+        ? null
+        : MarkupProtector();
+    final String prepared = protector != null ? protector.protect(text) : text;
+    final String raw =
+        config.provider == TranslationProvider.microsoft &&
+            !config.hasCustomProfile
+        ? await _runEdgeBuiltIn(
+            prepared,
+            config,
+            log,
+            retry: retry,
+            cancelToken: cancelToken,
+          )
+        : await _runProfile(
+            prepared,
+            config,
+            log,
+            retry: retry,
+            cancelToken: cancelToken,
+          );
+    return protector != null ? protector.restore(raw) : raw;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Built-in Microsoft Edge keyless JWT engine
+  // ---------------------------------------------------------------------------
+
+  Future<String> _runEdgeBuiltIn(
+    String text,
+    TranslationConfig config,
+    _ProbeLog? log, {
+    bool retry = true,
+    CancelToken? cancelToken,
+  }) async {
+    final chunks = config.singleRequest
+        ? [text]
+        : splitText(
+            text,
+            maxChars: _maxTextLength > 0 ? _maxTextLength : 10000,
+            maxParagraphs: _maxParagraphs,
+          );
+    final parts = <String>[];
+    for (final chunk in chunks) {
+      if (chunk.trim().isEmpty) {
+        parts.add(chunk);
+        continue;
+      }
+      parts.add(
+        await _requestEdgeChunk(
+          chunk,
+          config,
+          log,
+          retry: retry,
+          cancelToken: cancelToken,
+        ),
+      );
+    }
+    return parts.join();
+  }
+
+  Future<String> _getEdgeToken({CancelToken? cancelToken}) async {
+    final DateTime now = DateTime.now();
+    if (_edgeToken != null &&
+        _edgeToken!.isNotEmpty &&
+        _edgeTokenExpiresAt != null &&
+        now.isBefore(_edgeTokenExpiresAt!)) {
+      return _edgeToken!;
+    }
+    final Response<String> response;
+    try {
+      response = await _dio.get<String>(
+        _edgeAuthUrl,
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.plain,
+          headers: const {'User-Agent': _edgeUserAgent},
+          connectTimeout: _timeout,
+          receiveTimeout: _timeout,
+        ),
+      );
+    } on DioException catch (error) {
+      throw _dioError(error);
+    }
+    _validateStatus(response);
+    final String? token = response.data?.trim();
+    if (token == null || token.isEmpty) {
+      throw const TranslationException(
+        'empty translation',
+        kind: TranslationFailureKind.auth,
+      );
+    }
+    _edgeToken = token;
+    _edgeTokenExpiresAt =
+        _parseJwtExpiry(token) ?? now.add(const Duration(minutes: 9));
+    return token;
+  }
+
+  DateTime? _parseJwtExpiry(String token) {
+    final parts = token.split('.');
+    if (parts.length != 3) return null;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final payload = jsonDecode(utf8.decode(base64Url.decode(normalized)));
+      if (payload is Map && payload['exp'] is num) {
+        final expSeconds = (payload['exp'] as num).toInt();
+        return DateTime.fromMillisecondsSinceEpoch(
+          expSeconds * 1000,
+          isUtc: true,
+        ).toLocal().subtract(const Duration(seconds: 60));
+      }
+    } on Object {
+      return null;
+    }
+    return null;
+  }
+
+  Future<String> _requestEdgeChunk(
+    String chunk,
+    TranslationConfig config,
+    _ProbeLog? log, {
+    required bool retry,
+    CancelToken? cancelToken,
+  }) async {
+    final String toLang = edgeEngineLanguage(config.targetLanguage);
+    final String url = '$_edgeTranslateUrl?api-version=3.0&to=$toLang';
+    final String body = jsonEncode([
+      {'Text': chunk},
+    ]);
+
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await _acquireSlot(cancelToken);
+        try {
+          await _awaitInterval(cancelToken);
+          Future<Response<dynamic>> send(String token) {
+            final headers = <String, String>{
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'User-Agent': _edgeUserAgent,
+            };
+            if (log != null) {
+              log.requestMethod = 'POST';
+              log.requestUrl = url;
+              log.requestHeaders = {
+                ...headers,
+                'Authorization': 'Bearer <edge-jwt>',
+              };
+              log.requestBody = body;
+            }
+            return _dio.post<dynamic>(
+              url,
+              data: body,
+              cancelToken: cancelToken,
+              options: Options(
+                headers: headers,
+                connectTimeout: _timeout,
+                sendTimeout: _timeout,
+                receiveTimeout: _timeout,
+              ),
+            );
+          }
+
+          String token = await _getEdgeToken(cancelToken: cancelToken);
+          Response<dynamic> response = await send(token);
+          if (response.statusCode == 401 || response.statusCode == 403) {
+            _edgeToken = null;
+            _edgeTokenExpiresAt = null;
+            token = await _getEdgeToken(cancelToken: cancelToken);
+            response = await send(token);
+          }
+          if (log != null) {
+            log.status = response.statusCode;
+            log.rawBody = _responseBody(response);
+            log.responseHeaders = _rawResponseHeaders(response);
+          }
+          _validateStatus(response);
+          return _extractTranslation(
+            response,
+            defaultRequestProfile(TranslationProvider.microsoft),
+          );
+        } finally {
+          _releaseSlot();
+        }
+      } on DioException catch (error) {
+        final translated = _dioError(error);
+        if (!retry || attempt >= _retryCount || !_retryable(translated)) {
+          throw translated;
+        }
+        await _retryDelay(attempt);
+      } on TranslationException catch (error) {
+        if (!retry || attempt >= _retryCount || !_retryable(error)) rethrow;
+        await _retryDelay(attempt);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Generic profile executor
   // ---------------------------------------------------------------------------
 
@@ -313,24 +698,22 @@ class TranslationService {
       _ => false,
     };
     if (missing) {
-      throw const TranslationException('no API key configured');
+      throw const TranslationException(
+        'no API key configured',
+        kind: TranslationFailureKind.auth,
+      );
     }
   }
 
   Map<String, String> _baseVars(TranslationConfig config, String text) =>
       translationTemplateVars(config, text);
 
-  /// Executes the provider profile: renders the request exactly as
-  /// configured, performs it (chunked for long GET texts) and extracts the
-  /// translation with the configured parse rule.
-  ///
-  /// Failed chunk requests retry up to the configured retry count unless
-  /// [retry] is false.
   Future<String> _runProfile(
     String text,
     TranslationConfig config,
     _ProbeLog? log, {
     bool retry = true,
+    CancelToken? cancelToken,
   }) async {
     _checkProviderKey(config);
     final profile = config.profile;
@@ -343,9 +726,6 @@ class TranslationService {
     final contentType = profile.effectiveContentType();
     if (contentType != null) headers['Content-Type'] = contentType;
 
-    // Split the text so each request stays within the configured limits
-    // (URL length for GET, user-configured text length and paragraph
-    // count). Tag translations skip splitting: one tag per request.
     final chunks = config.singleRequest
         ? [text]
         : splitText(
@@ -373,7 +753,15 @@ class TranslationService {
           log.requestBody = body;
         }
         parts.add(
-          await _requestChunk(url, body, headers, profile, log, retry: retry),
+          await _requestChunk(
+            url,
+            body,
+            headers,
+            profile,
+            log,
+            retry: retry,
+            cancelToken: cancelToken,
+          ),
         );
       }
     } on TranslationException {
@@ -384,6 +772,7 @@ class TranslationService {
       throw TranslationException(
         'unexpected response format',
         detail: error.message,
+        kind: TranslationFailureKind.structure,
       );
     } on Object catch (error) {
       throw TranslationException('$error');
@@ -391,10 +780,6 @@ class TranslationService {
     return parts.join();
   }
 
-  /// Performs one chunk request with the configured retry count. Timeouts,
-  /// empty responses and server errors retry; configuration errors
-  /// (missing/invalid API key) and cancellations do not. Each retry
-  /// re-acquires its concurrency slot and honors the request interval.
   Future<String> _requestChunk(
     String url,
     String? body,
@@ -402,15 +787,17 @@ class TranslationService {
     TranslationRequestProfile profile,
     _ProbeLog? log, {
     required bool retry,
+    CancelToken? cancelToken,
   }) async {
     for (var attempt = 0; ; attempt++) {
       try {
-        await _acquireSlot();
+        await _acquireSlot(cancelToken);
         try {
-          await _awaitInterval();
+          await _awaitInterval(cancelToken);
           final response = await _dio.request<dynamic>(
             url,
             data: body,
+            cancelToken: cancelToken,
             options: Options(
               method: profile.isGet ? 'GET' : 'POST',
               headers: headers,
@@ -442,31 +829,29 @@ class TranslationService {
     }
   }
 
-  /// Whether a failed attempt is worth retrying. Key and cancellation
-  /// errors are configuration problems, not transient failures.
   bool _retryable(TranslationException error) =>
+      error.kind.isRetryable &&
       error.message != 'no API key configured' &&
       error.message != 'invalid API key' &&
       error.message != 'request cancelled';
 
-  /// Waits between retries; the delay grows per attempt (0.5 s, 1 s,
-  /// 1.5 s, …) and is capped at 3 s.
   Future<void> _retryDelay(int attempt) => Future<void>.delayed(
     Duration(milliseconds: min(500 * (attempt + 1), 3000)),
   );
 
-  /// Applies the parse rule to the response and returns the translation.
   String _extractTranslation(
     Response response,
     TranslationRequestProfile profile,
   ) {
     final rule = profile.parsePath.trim();
     if (rule.isEmpty) {
-      // No parse rule: the raw body is the translation (plain-text APIs).
       final body = _responseBody(response);
       final result = _postProcess(body, profile);
       if (result.trim().isEmpty) {
-        throw const TranslationException('empty translation');
+        throw const TranslationException(
+          'empty translation',
+          kind: TranslationFailureKind.structure,
+        );
       }
       return result;
     }
@@ -474,23 +859,31 @@ class TranslationService {
     if (data is String) {
       final trimmed = data.trim();
       if (trimmed.isEmpty) {
-        throw const TranslationException('unexpected response format');
+        throw const TranslationException(
+          'unexpected response format',
+          kind: TranslationFailureKind.structure,
+        );
       }
       try {
         data = jsonDecode(trimmed);
       } on FormatException {
-        throw const TranslationException('unexpected response format');
+        throw const TranslationException(
+          'unexpected response format',
+          kind: TranslationFailureKind.structure,
+        );
       }
     }
     final value = resolveJsonPath(data, rule);
     final result = _postProcess('$value', profile);
     if (result.trim().isEmpty) {
-      throw const TranslationException('empty translation');
+      throw const TranslationException(
+        'empty translation',
+        kind: TranslationFailureKind.structure,
+      );
     }
     return result;
   }
 
-  /// Strips reasoning blocks and code fences (AI chat APIs).
   String _postProcess(String content, TranslationRequestProfile profile) {
     var result = content;
     if (profile.stripThink) {
@@ -504,7 +897,6 @@ class TranslationService {
     return result;
   }
 
-  /// Raw response body as text, for the probe and error details.
   String _responseBody(Response response) {
     final data = response.data;
     if (data is String) return data;
@@ -516,8 +908,6 @@ class TranslationService {
     }
   }
 
-  /// Raw response headers as a text block: status line plus one
-  /// "key: value" line per header, for the probe panel.
   String _rawResponseHeaders(Response response) {
     final buffer = StringBuffer();
     final status = response.statusCode;
@@ -533,13 +923,6 @@ class TranslationService {
     return buffer.toString().trim();
   }
 
-  /// Splits [text] into chunks for translation requests. Each chunk spans
-  /// at most [maxChars] characters (when set), at most [maxParagraphs]
-  /// newline-separated paragraphs (when > 0) and — via [maxEncoded] — stays
-  /// below that percent-encoded length (GET URL limit). Paragraph
-  /// boundaries are preferred break points; separators stay attached to the
-  /// end of each chunk so joining the translated chunks preserves the
-  /// original layout.
   @visibleForTesting
   static List<String> splitText(
     String text, {
@@ -573,6 +956,14 @@ class TranslationService {
           final fit = _maxEncodedPrefix(remaining, maxEncoded);
           if (fit < cut) cut = fit;
         }
+        // Avoid slicing inside a MarkupProtector placeholder (\uE000...\uE001).
+        final int lastOpen = remaining.lastIndexOf('\uE000', cut - 1);
+        if (lastOpen > 0) {
+          final int close = remaining.indexOf('\uE001', lastOpen);
+          if (close >= cut) {
+            cut = lastOpen;
+          }
+        }
         if (cut < 1) cut = 1;
         chunks.add(remaining.substring(0, cut));
         remaining = remaining.substring(cut);
@@ -583,8 +974,6 @@ class TranslationService {
     return chunks.where((chunk) => chunk.isNotEmpty).toList();
   }
 
-  /// Length of the longest prefix of [value] whose percent-encoded form
-  /// fits within [maxEncoded]. Always at least 1.
   static int _maxEncodedPrefix(String value, int maxEncoded) {
     var lo = 1;
     var hi = value.length;
@@ -610,19 +999,27 @@ class TranslationService {
         'invalid API key',
         code: status,
         detail: detail,
+        kind: TranslationFailureKind.auth,
       );
     }
-    if (status == 429) {
-      throw TranslationException('rate limited', code: status, detail: detail);
+    if (status == 402 || status == 429) {
+      throw TranslationException(
+        'rate limited',
+        code: status,
+        detail: detail,
+        kind: TranslationFailureKind.quota,
+      );
     }
     throw TranslationException(
       'server error ($status)',
       code: status,
       detail: detail,
+      kind: status >= 500
+          ? TranslationFailureKind.network
+          : TranslationFailureKind.unknown,
     );
   }
 
-  /// First 200 characters of an error response body, for diagnostics.
   String? _responseDetail(Response response) {
     final body = _responseBody(response).trim();
     if (body.isEmpty) return null;
@@ -634,7 +1031,26 @@ class TranslationService {
     final status = response?.statusCode;
     final detail = response == null ? null : _responseDetail(response);
     final message = _dioErrorMessage(error);
-    return TranslationException(message, code: status, detail: detail);
+    final TranslationFailureKind kind = switch (error.type) {
+      DioExceptionType.cancel => TranslationFailureKind.cancelled,
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout ||
+      DioExceptionType.connectionError => TranslationFailureKind.network,
+      DioExceptionType.badResponse =>
+        (status == 401 || status == 403)
+            ? TranslationFailureKind.auth
+            : (status == 402 || status == 429)
+            ? TranslationFailureKind.quota
+            : TranslationFailureKind.network,
+      _ => TranslationFailureKind.network,
+    };
+    return TranslationException(
+      message,
+      code: status,
+      detail: detail,
+      kind: kind,
+    );
   }
 
   String _dioErrorMessage(DioException error) {
@@ -648,6 +1064,7 @@ class TranslationService {
       case DioExceptionType.badResponse:
         final status = error.response?.statusCode ?? 0;
         if (status == 401 || status == 403) return 'invalid API key';
+        if (status == 402 || status == 429) return 'rate limited';
         return 'server error ($status)';
       case DioExceptionType.cancel:
         return 'request cancelled';
@@ -657,7 +1074,6 @@ class TranslationService {
   }
 }
 
-/// Mutable capture buffer filled while a probe request runs.
 class _ProbeLog {
   int? status;
   String? rawBody;

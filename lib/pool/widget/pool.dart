@@ -48,7 +48,8 @@ class _PoolPageState extends State<PoolPage> {
       builder: (context, translation) => TagTranslationScope(
         enabled: _tagTranslation,
         child: FilterControllerProvider(
-          create: (_) => PostFilter(client),
+          create: (context) =>
+              PostFilter(client, null, context.read<Settings?>()),
           keys: (_) => [client],
           child: ChangeNotifierProvider(
             create: (_) => PostParamsController(
@@ -132,6 +133,7 @@ class _PoolPageState extends State<PoolPage> {
                             const PoolReaderSwitch(),
                             const PoolOrderSwitch(),
                             const DrawerDenySwitch(),
+                            DrawerPageJumper(state: state, query: query),
                             DrawerTagCounter(
                               posts: state.data?.pages
                                   .expand((p) => p)
@@ -139,6 +141,10 @@ class _PoolPageState extends State<PoolPage> {
                               error: state.error,
                             ),
                           ],
+                        ),
+                        bottomNavigationBar: PoolChapterBar(
+                          pool: pool,
+                          orderByOldest: orderByOldest,
                         ),
                         body: LimitedWidthLayout(
                           child: ListenableBuilder(
@@ -205,6 +211,80 @@ class PoolReaderSwitch extends StatelessWidget {
       onChanged: (value) {
         display.value = value ? PostDisplayType.comic : PostDisplayType.grid;
         Scaffold.of(context).closeEndDrawer();
+      },
+    );
+  }
+}
+
+class PoolChapterBar extends StatelessWidget {
+  const PoolChapterBar({super.key, required this.pool, this.orderByOldest});
+
+  final Pool pool;
+  final bool? orderByOldest;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool hasDescLinks = parsePoolDescriptionLinks(
+      pool.description,
+      currentPoolId: pool.id,
+    ).hasAny;
+    if (parsePoolChapter(pool.name) == null && !hasDescLinks) {
+      return const SizedBox.shrink();
+    }
+    final Client client = context.watch<Client>();
+    return QueryBuilder<QueryStatus<({Pool? previous, Pool? next})>>(
+      query: client.pools.useAdjacentChapters(pool: pool),
+      builder: (context, state) {
+        final data = state.data;
+        if (data == null || (data.previous == null && data.next == null)) {
+          return const SizedBox.shrink();
+        }
+        void openChapter(Pool target) {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute(
+              builder: (context) =>
+                  PoolPage(pool: target, orderByOldest: orderByOldest),
+            ),
+          );
+        }
+
+        return SafeArea(
+          top: false,
+          child: Material(
+            elevation: 2,
+            color: Theme.of(context).colorScheme.surfaceContainer,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  if (data.previous case final Pool prev)
+                    Flexible(
+                      child: TextButton.icon(
+                        onPressed: () => openChapter(prev),
+                        icon: const Icon(Icons.chevron_left),
+                        label: Text(
+                          tagToName(prev.name),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                  const Spacer(),
+                  if (data.next case final Pool next)
+                    Flexible(
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => openChapter(next),
+                        icon: Text(
+                          tagToName(next.name),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        label: const Icon(Icons.chevron_right),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
       },
     );
   }

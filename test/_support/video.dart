@@ -41,6 +41,12 @@ class FakePlatformPlayer extends PlatformPlayer {
 
   @override
   Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setRate(double rate) async {
+    state = state.copyWith(rate: rate);
+    rateController.add(rate);
+  }
 }
 
 VideoService fakeVideoService() => VideoService(

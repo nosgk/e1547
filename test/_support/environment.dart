@@ -78,6 +78,7 @@ class TestEnvironment {
         ),
       ),
       traits: traits,
+      connectTimeout: noTestConnectTimeout,
       storage: AppStorage(
         preferences: await SharedPreferences.getInstance(),
         temporaryFiles: '.',

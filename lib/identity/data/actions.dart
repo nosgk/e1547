@@ -7,19 +7,35 @@ String encodeBasicAuth(String username, String password) =>
 (String username, String password)? parseBasicAuth(String? auth) {
   if (auth == null) return null;
   RegExpMatch? fullBasicMatch = RegExp(
-    r'Basic (?<encoded>[A-Za-z\d/=]+)',
+    r'Basic (?<encoded>[A-Za-z\d+/=]+)',
   ).firstMatch(auth);
   if (fullBasicMatch == null) return null;
-  RegExpMatch? credentialMatch = RegExp(r'(?<username>.+):(?<password>.+)')
-      .firstMatch(
-        utf8.decode(base64Decode(fullBasicMatch.namedGroup('encoded')!)),
-      );
+  final String decoded;
+  try {
+    decoded = utf8.decode(base64Decode(fullBasicMatch.namedGroup('encoded')!));
+  } on FormatException {
+    return null;
+  }
+  RegExpMatch? credentialMatch = RegExp(
+    r'(?<username>.+):(?<password>.+)',
+  ).firstMatch(decoded);
   if (credentialMatch == null) return null;
   return (
     credentialMatch.namedGroup('username')!,
     credentialMatch.namedGroup('password')!,
   );
 }
+
+/// Headers an identity may safely keep through database export/import.
+const Set<String> exportableHeaderAllowlist = {
+  'accept',
+  'accept-language',
+  'user-agent',
+};
+
+/// Whether [name] may travel through sanitized database export/import.
+bool isExportableHeader(String name) =>
+    exportableHeaderAllowlist.contains(name.toLowerCase());
 
 /// Returns a new URL which is guaranteed to
 /// - have a scheme (defaults to https)

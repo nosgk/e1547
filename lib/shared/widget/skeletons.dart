@@ -68,6 +68,46 @@ class SliverSkeletonPaging<T extends Object> extends StatelessWidget {
   }
 }
 
+class SliverObjectSkeletonPaging<T extends Object> extends StatelessWidget {
+  const SliverObjectSkeletonPaging({
+    super.key,
+    required this.state,
+    required this.fetchNextPage,
+    required this.ghost,
+    required this.builder,
+  });
+
+  final PagingState<Object, T> state;
+  final VoidCallback fetchNextPage;
+  final T Function(int index) ghost;
+  final Widget Function(
+    BuildContext context,
+    PagingState<Object, T> state,
+    VoidCallback fetchNextPage,
+  )
+  builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool loading = state.status == PagingStatus.loadingFirstPage;
+    return Skeletonizer.sliver(
+      enabled: loading,
+      child: builder(
+        context,
+        loading
+            ? PagingState<Object, T>(
+                pages: [
+                  [for (int index = 0; index < 12; index++) ghost(index)],
+                ],
+                keys: const [1],
+              )
+            : state,
+        loading ? () {} : fetchNextPage,
+      ),
+    );
+  }
+}
+
 class SkeletonIgnore extends StatelessWidget {
   const SkeletonIgnore({super.key, required this.child});
 

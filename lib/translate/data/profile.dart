@@ -174,11 +174,11 @@ TranslationRequestProfile defaultRequestProfile(TranslationProvider provider) =>
       ),
       TranslationProvider.microsoft => const TranslationRequestProfile(
         method: 'POST',
-        url: 'https://edge.microsoft.com/translate/translatetext',
-        query: [MapEntry('from', ''), MapEntry('to', '@toLang')],
+        url: 'https://api-edge.cognitive.microsofttranslator.com/translate',
+        query: [MapEntry('api-version', '3.0'), MapEntry('to', '@toLang')],
         headers: [MapEntry('Accept', 'application/json')],
         contentType: 'application/json',
-        body: '["@text"]',
+        body: '[{"Text":"@text"}]',
         parsePath: r'$[0].translations[0].text',
       ),
       TranslationProvider.azure => const TranslationRequestProfile(

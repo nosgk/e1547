@@ -102,6 +102,12 @@ class SettingsProvider extends SubProvider<AppStorage, Settings> {
       );
 }
 
+class BiometricsWatcherProvider
+    extends SubChangeNotifierProvider0<BiometricsWatcher> {
+  BiometricsWatcherProvider({super.child, super.builder})
+    : super(create: (context) => BiometricsWatcher());
+}
+
 class ClientFactoryProvider extends SubProvider0<ClientFactory> {
   ClientFactoryProvider({super.child, super.builder})
     : super(create: (context) => ClientFactory());
@@ -109,38 +115,41 @@ class ClientFactoryProvider extends SubProvider0<ClientFactory> {
 
 class ClientProvider
     extends
-        SubProvider4<
+        SubProvider5<
           AppStorage,
           IdentityClient,
           TraitsClient,
           ClientFactory,
+          ProxyConfig?,
           Client
         > {
   ClientProvider({super.child, super.builder})
     : super(
-        create: (context, storage, identities, traits, factory) =>
+        create: (context, storage, identities, traits, factory, proxy) =>
             factory.create(
               ClientConfig(
                 identity: identities.identity,
                 traits: traits.notifier,
                 storage: storage,
               ),
+              proxy: proxy,
             ),
         keys: (context) => [
           context.watch<IdentityClient>().identity,
           context.watch<TraitsClient>(), // notifier is created per identity
           context.watch<AppStorage>().queryCache,
+          context.watch<ProxyConfig?>(),
         ],
         dispose: (context, client) => client.dispose(),
       );
 }
 
 class FileCacheProvider
-    extends SubProvider2<Client, AppStorage, BaseCacheManager> {
+    extends SubProvider2<AppStorage, ProxyConfig?, BaseCacheManager> {
   FileCacheProvider({super.child, super.builder})
     : super(
-        create: (context, client, storage) =>
-            createFileCache(dio: client.dio, database: storage.sqlite),
+        create: (context, storage, proxy) =>
+            createFileCache(database: storage.sqlite, proxy: proxy),
         dispose: (context, manager) => manager.dispose(),
       );
 }
@@ -169,10 +178,13 @@ class MediaCacheProvider
       );
 }
 
-class AppInfoClientProvider extends SubProvider0<AppInfoClient?> {
+class AppInfoClientProvider extends SubProvider<ProxyConfig?, AppInfoClient?> {
   AppInfoClientProvider({super.child, super.builder})
     : super(
-        create: (context) =>
-            AppInfoClient(queryCache: context.read<AppStorage>().queryCache),
+        create: (context, proxy) => AppInfoClient(
+          queryCache: context.read<AppStorage>().queryCache,
+          proxy: proxy,
+        ),
+        dispose: (context, client) => client?.dispose(),
       );
 }

@@ -83,20 +83,54 @@ class PoolActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final client = context.watch<Client>();
+    final String poolEntry = 'pool:${pool.id}';
     return SingleChildScrollView(
       primary: false,
       scrollDirection: Axis.horizontal,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ActionButton(
-            icon: const Icon(Icons.share),
-            label: Text('share'.tr),
-            onTap: () async =>
-                Share.text(context, context.read<Client>().withHost(pool.link)),
-          ),
-          TagListActions(tag: 'pool:${pool.id}'),
-        ],
+      child: ValueListenableBuilder(
+        valueListenable: client.traits,
+        builder: (context, traits, _) {
+          final bool blocked = traits.denylist.any(
+            (e) => e.trim().toLowerCase() == poolEntry,
+          );
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ActionButton(
+                icon: const Icon(Icons.share),
+                label: Text('share'.tr),
+                onTap: () async =>
+                    Share.text(context, client.withHost(pool.link)),
+              ),
+              ActionButton(
+                icon: Icon(blocked ? Icons.visibility : Icons.block),
+                label: Text(blocked ? 'Unblock pool'.tr : 'Block pool'.tr),
+                onTap: () async {
+                  final next = blocked
+                      ? traits.denylist
+                            .where((e) => e.trim().toLowerCase() != poolEntry)
+                            .toList()
+                      : [...traits.denylist, poolEntry];
+                  try {
+                    await client.accounts.push(
+                      traits: traits.copyWith(denylist: next),
+                    );
+                  } on ClientException {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        duration: const Duration(seconds: 2),
+                        content: Text('Failed to update blacklist!'.tr),
+                      ),
+                    );
+                  }
+                },
+              ),
+              TagListActions(tag: poolEntry),
+            ],
+          );
+        },
       ),
     );
   }

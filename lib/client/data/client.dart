@@ -28,10 +28,12 @@ class Client with Disposable {
     required this.traits,
     required this.storage,
     Duration? connectTimeout,
+    ProxyConfig? proxy,
   }) : dio = createDefaultDio(
          identity,
          queryCache: storage.queryCache,
          connectTimeout: connectTimeout,
+         proxy: proxy,
        );
 
   final Dio dio;
@@ -53,16 +55,47 @@ class Client with Disposable {
     traits: traits,
     identity: identity,
     recommendationSeeds: _collectRecommendationSeeds,
+    recommendationViewedIds: _collectViewedPostIds,
+    recommendationMode: () => RecommendationMode.fromName(
+      storage.preferences.getString('recommendationMode'),
+    ),
+    recommendationFilterSeen: () =>
+        storage.preferences.getBool('recommendationFilterSeen') ?? true,
     recommendationsEnabled: () =>
         storage.preferences.getBool('personalizedRecommendations') ?? true,
+    denylistEnabled: () =>
+        storage.preferences.getBool('denylistEnabled') ?? true,
   );
+
+  Future<Set<int>> _collectViewedPostIds() async {
+    final Set<int> viewed = {};
+    try {
+      final List<History> recent = await histories.page(
+        limit: 500,
+        query: const HistoryParams(
+          categories: {HistoryCategory.items},
+          types: {HistoryType.posts},
+        ).toQuery(),
+      );
+      final RegExp pattern = RegExp(r'/posts/(\d+)');
+      for (final History entry in recent) {
+        final RegExpMatch? postMatch = pattern.firstMatch(entry.link);
+        if (postMatch != null) {
+          viewed.add(int.parse(postMatch.group(1)!));
+        }
+      }
+    } on Object {
+      // Ignore history read errors when filtering optional seen posts.
+    }
+    return viewed;
+  }
 
   Future<List<RecommendationSeed>> _collectRecommendationSeeds() async {
     final List<RecommendationSeed> seeds = [];
 
     try {
       final List<Follow> followed = await follows.all();
-      for (final Follow item in followed.take(500)) {
+      for (final Follow item in followed) {
         final List<String> tokens = TagMap(
           item.tags,
         ).keys.where((t) => !t.contains(':') && !t.startsWith('-')).toList();
@@ -70,7 +103,7 @@ class Client with Disposable {
         seeds.add(
           RecommendationSeed(
             source: RecommendationSignalSource.followed,
-            tagsByCategory: {'general': tokens},
+            tagsByCategory: {'artist': tokens},
             interactedAt: item.updated,
           ),
         );
@@ -83,7 +116,6 @@ class Client with Disposable {
       final List<History> recent = await histories.page(
         limit: 120,
         query: const HistoryParams(
-          link: r'/posts/\d+',
           categories: {HistoryCategory.items},
           types: {HistoryType.posts},
         ).toQuery(),

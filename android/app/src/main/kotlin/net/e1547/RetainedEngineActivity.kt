@@ -28,6 +28,9 @@ abstract class RetainedEngineActivity : FlutterFragmentActivity() {
         moveTaskToBack(true)
     }
 
+    protected fun retainedEngine(): FlutterEngine? =
+        FlutterEngineCache.getInstance().get(ENGINE_ID)
+
     private companion object {
         const val ENGINE_ID = "main"
     }

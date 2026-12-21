@@ -21,6 +21,7 @@ class PagedChildBuilderRetryButton extends StatelessWidget {
 PagedChildBuilderDelegate<T> defaultPagedChildBuilderDelegate<T>({
   required ItemWidgetBuilder<T> itemBuilder,
   VoidCallback? onRetry,
+  VoidCallback? onRetryFirstPage,
   Widget? onEmpty,
   Widget? onError,
   Widget? onEnd,
@@ -54,7 +55,7 @@ PagedChildBuilderDelegate<T> defaultPagedChildBuilderDelegate<T>({
       IconMessage(
         icon: const Icon(Icons.warning_amber_outlined),
         title: onError ?? Text('Failed to load'.tr),
-        action: PagedChildBuilderRetryButton(onRetry),
+        action: PagedChildBuilderRetryButton(onRetryFirstPage ?? onRetry),
       ),
     ),
     newPageErrorIndicatorBuilder: (context) => pageBuilder!(

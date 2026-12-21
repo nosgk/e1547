@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
+import 'package:e1547/client/client.dart';
 import 'package:e1547/files/files.dart';
+import 'package:e1547/shared/shared.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path/path.dart';
@@ -11,23 +13,41 @@ import 'package:path_provider/path_provider.dart';
 
 const String fileCacheKey = DefaultCacheManager.key;
 
+class _OwnedDioCacheManager extends CacheManager {
+  _OwnedDioCacheManager(this._ownedDio, super.config);
+
+  final Dio? _ownedDio;
+
+  @override
+  Future<void> dispose() async {
+    _ownedDio?.close();
+    return super.dispose();
+  }
+}
+
 CacheManager createFileCache({
-  required Dio dio,
+  Dio? dio,
+  ProxyConfig? proxy,
   required GeneratedDatabase database,
   Duration stalePeriod = const Duration(days: 7),
   int maxNrOfCacheObjects = 2000,
-}) => CacheManager(
-  Config(
-    fileCacheKey,
-    stalePeriod: stalePeriod,
-    maxNrOfCacheObjects: maxNrOfCacheObjects,
-    repo: DriftFileCacheStorage(
-      repository: FileCacheRepository(database: database),
-      cache: fileCacheKey,
+}) {
+  final Dio? ownedDio = dio == null ? createMediaDio(proxy: proxy) : null;
+  final Dio effectiveDio = dio ?? ownedDio!;
+  return _OwnedDioCacheManager(
+    ownedDio,
+    Config(
+      fileCacheKey,
+      stalePeriod: stalePeriod,
+      maxNrOfCacheObjects: maxNrOfCacheObjects,
+      repo: DriftFileCacheStorage(
+        repository: FileCacheRepository(database: database),
+        cache: fileCacheKey,
+      ),
+      fileService: DioFileService(effectiveDio),
     ),
-    fileService: DioFileService(dio),
-  ),
-);
+  );
+}
 
 Future<void> discardLegacyFileCache() async {
   final File index = File(

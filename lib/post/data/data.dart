@@ -1,9 +1,13 @@
 export 'actions.dart';
+export 'artist_tag_block.dart';
+export 'cleanup.dart';
 export 'client.dart';
+export 'collections.dart';
 export 'editing.dart';
 export 'filter.dart';
 export 'image.dart';
 export 'json.dart';
+export 'notes.dart';
 export 'params.dart';
 export 'post.dart';
 export 'query.dart';

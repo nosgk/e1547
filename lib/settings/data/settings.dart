@@ -6,7 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:notified_preferences/notified_preferences.dart';
 
 class Settings extends NotifiedSettings {
-  Settings(super.preferences);
+  Settings(this.preferences) : super(preferences);
+
+  /// The raw preference store shared with lightweight local stores
+  /// (video playback progress, post notes, local collections).
+  final SharedPreferences preferences;
 
   static Future<Settings> getInstance() async =>
       Settings(await SharedPreferences.getInstance());
@@ -79,6 +83,117 @@ class Settings extends NotifiedSettings {
         key: 'personalizedRecommendations',
         initialValue: true,
       );
+
+  /// Recommendation exploration balance: `'focused'`, `'balanced'`, `'explore'`.
+  late final ValueNotifier<String> recommendationMode = createSetting<String>(
+    key: 'recommendationMode',
+    initialValue: 'balanced',
+  );
+
+  /// Whether already-viewed posts are filtered from personalized recommendations.
+  late final ValueNotifier<bool> recommendationFilterSeen = createSetting<bool>(
+    key: 'recommendationFilterSeen',
+    initialValue: true,
+  );
+
+  /// Master switch for enforcing the denylist across feeds, pools, and details.
+  late final ValueNotifier<bool> denylistEnabled = createSetting<bool>(
+    key: 'denylistEnabled',
+    initialValue: true,
+  );
+
+  /// Whether artists who posted any trigger tag are automatically blocked.
+  late final ValueNotifier<bool> artistTagBlockEnabled = createSetting<bool>(
+    key: 'artistTagBlockEnabled',
+    initialValue: false,
+  );
+
+  /// Tags that trigger automatic artist blocking.
+  late final ValueNotifier<List<String>> artistTagBlockTriggers =
+      createSetting<List<String>>(
+        key: 'artistTagBlockTriggers',
+        initialValue: const ['ai_generated', 'ai_assisted'],
+      );
+
+  /// Artists automatically discovered and blocked by [artistTagBlockEnabled].
+  late final ValueNotifier<List<String>> artistTagBlockedArtists =
+      createSetting<List<String>>(
+        key: 'artistTagBlockedArtists',
+        initialValue: const [],
+      );
+
+  /// Whether re-downloading an already downloaded post asks for confirmation.
+  late final ValueNotifier<bool> askOnDuplicateDownload = createSetting<bool>(
+    key: 'askOnDuplicateDownload',
+    initialValue: true,
+  );
+
+  static const String hideNotificationContentKey = 'hideNotificationContent';
+
+  /// Whether follow notifications hide their tags and thumbnails.
+  late final ValueNotifier<bool> hideNotificationContent = createSetting<bool>(
+    key: hideNotificationContentKey,
+    initialValue: false,
+  );
+
+  /// Whether layout mirrors to the preferred hand side.
+  late final ValueNotifier<bool> layoutMirror = createSetting<bool>(
+    key: 'layoutMirror',
+    initialValue: false,
+  );
+
+  /// Whether fullscreen videos rotate to match the video's aspect ratio.
+  late final ValueNotifier<bool> rotateVideosToAspect = createSetting<bool>(
+    key: 'rotateVideosToAspect',
+    initialValue: true,
+  );
+
+  /// Whether videos remember and resume their last playback position.
+  late final ValueNotifier<bool> resumeVideoPlayback = createSetting<bool>(
+    key: 'resumeVideoPlayback',
+    initialValue: true,
+  );
+
+  /// Default video playback speed multiplier.
+  late final ValueNotifier<double> videoPlaybackSpeed = createSetting<double>(
+    key: 'videoPlaybackSpeed',
+    initialValue: 1,
+  );
+
+  /// Optional eye-care blink reminder (off by default).
+  static const int minEyeCareIntervalMinutes = 10;
+  static const int maxEyeCareIntervalMinutes = 120;
+  static int clampEyeCareInterval(int minutes) =>
+      minutes.clamp(minEyeCareIntervalMinutes, maxEyeCareIntervalMinutes);
+
+  late final ValueNotifier<bool> eyeCare = createSetting<bool>(
+    key: 'eyeCare',
+    initialValue: false,
+  );
+  late final ValueNotifier<int> eyeCareIntervalMinutes = createSetting<int>(
+    key: 'eyeCareIntervalMinutes',
+    initialValue: 20,
+  );
+  late final ValueNotifier<bool> eyeCareCountdown = createSetting<bool>(
+    key: 'eyeCareCountdown',
+    initialValue: true,
+  );
+
+  /// Whether incognito keyboard also forces a password-style keyboard on Android.
+  late final ValueNotifier<bool> incognitoKeyboardStrict = createSetting<bool>(
+    key: 'incognitoKeyboardStrict',
+    initialValue: false,
+  );
+
+  /// Persisted wrong PIN attempt count & lockout deadline (epoch ms).
+  late final ValueNotifier<int> appPinFailures = createSetting<int>(
+    key: 'appPinFailures',
+    initialValue: 0,
+  );
+  late final ValueNotifier<int> appPinLockedUntil = createSetting<int>(
+    key: 'appPinLockedUntil',
+    initialValue: 0,
+  );
   late final ValueNotifier<String?> downloadPath = createSetting<String?>(
     key: 'downloadPath',
     initialValue: null,
@@ -371,4 +486,11 @@ class Settings extends NotifiedSettings {
     key: 'translatePresets',
     initialValue: '[]',
   );
+}
+
+/// Reads [Settings.hideNotificationContent] in contexts without a [Settings]
+/// instance (e.g., background follow-notification isolates).
+Future<bool> readHideNotificationContentPreference() async {
+  final SharedPreferences prefs = await SharedPreferences.getInstance();
+  return prefs.getBool(Settings.hideNotificationContentKey) ?? false;
 }

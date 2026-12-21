@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:e1547/translate/data/service.dart';
 import 'package:e1547/translate/data/translate.dart';
 import 'package:flutter/foundation.dart';
@@ -21,35 +22,28 @@ class TranslationEntry extends ChangeNotifier {
   bool _expanded = false;
   bool _autoAttempted = false;
   bool _disposed = false;
+  CancelToken? _cancelToken;
 
   TranslationStatus get status => _status;
-
-  /// The translated text, once loaded.
   String? get translation => _translation;
-
-  /// Short localized error message for the error state.
   String? get error => _error;
-
-  /// HTTP status code of the failure, when available.
   int? get errorCode => _errorCode;
-
-  /// Server response excerpt of the failure, when available.
   String? get errorDetail => _errorDetail;
-
-  /// Human-readable attribution, e.g. "Google Translate" or a model name.
   String? get providerLabel => _providerLabel;
-
-  /// Whether the translation is currently shown below the original text.
   bool get expanded => _expanded;
-
-  /// Whether auto translation already ran for this entry.
   bool get autoAttempted => _autoAttempted;
 
   /// Runs (or re-runs) the translation with [config].
-  Future<void> translate(TranslationConfig config) async {
+  Future<void> translate(
+    TranslationConfig config, {
+    bool manual = false,
+  }) async {
     this.config = config;
     if (_status == TranslationStatus.loading) return;
     if (text.trim().isEmpty) return;
+    _cancelToken?.cancel('superseded');
+    final CancelToken token = CancelToken();
+    _cancelToken = token;
     _status = TranslationStatus.loading;
     _error = null;
     _errorCode = null;
@@ -60,14 +54,16 @@ class TranslationEntry extends ChangeNotifier {
       final result = await TranslationService.instance.translate(
         text: text,
         config: config,
+        cancelToken: token,
+        bypassCircuit: manual,
       );
-      if (_disposed) return;
+      if (_disposed || token.isCancelled) return;
       _translation = result.text;
       _providerLabel = result.providerLabel;
       _status = TranslationStatus.success;
       _expanded = true;
     } on Object catch (error) {
-      if (_disposed) return;
+      if (_disposed || token.isCancelled) return;
       if (error is TranslationException) {
         _error = error.message;
         _errorCode = error.code;
@@ -82,14 +78,12 @@ class TranslationEntry extends ChangeNotifier {
 
   @override
   void dispose() {
-    // The in-flight request completes after the host dropped this entry
-    // (e.g. the tag translation toggle switched off); drop the result
-    // instead of notifying a disposed notifier.
     _disposed = true;
+    _cancelToken?.cancel('disposed');
+    _cancelToken = null;
     super.dispose();
   }
 
-  /// Expands a previously loaded translation without requesting it again.
   void expand() {
     if (_translation == null || _expanded) return;
     _expanded = true;
@@ -102,8 +96,6 @@ class TranslationEntry extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Marks auto translation as attempted without running it (e.g. when the
-  /// text already looks like the target language).
   void skipAuto() {
     _autoAttempted = true;
   }

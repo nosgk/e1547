@@ -212,8 +212,9 @@ class WindowShortcuts extends StatelessWidget {
   Widget build(BuildContext context) {
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): () =>
-            navigatorKey.currentState!.maybePop(),
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (!appLocked.value) navigatorKey.currentState!.maybePop();
+        },
         const SingleActivator(LogicalKeyboardKey.f11): () async {
           WindowManager? manager = context.read<WindowManager?>();
           if (manager == null) return;

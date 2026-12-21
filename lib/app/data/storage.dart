@@ -12,6 +12,36 @@ import 'package:notified_preferences/notified_preferences.dart';
 // ignore: always_use_package_imports
 import 'storage.drift.dart';
 
+/// Cascade triggers keeping identity-bound tables consistent on identity deletion.
+const String identityCascadeTriggers = '''
+    CREATE TRIGGER delete_identity_follows
+    AFTER DELETE ON identities_table
+    BEGIN
+        DELETE FROM follows_table
+        WHERE id IN (SELECT follow FROM follows_identities_table WHERE identity = OLD.id);
+    END;
+    CREATE TRIGGER delete_identity_histories
+    AFTER DELETE ON identities_table
+    BEGIN
+        DELETE FROM histories_table
+        WHERE id IN (SELECT history FROM histories_identities_table WHERE identity = OLD.id);
+    END;
+    CREATE TRIGGER delete_identity_tasks
+    AFTER DELETE ON identities_table
+    BEGIN
+        DELETE FROM tasks_table
+        WHERE id IN (SELECT task FROM tasks_identities_table WHERE identity = OLD.id);
+    END;
+''';
+
+const List<String> _hotPathIndexes = [
+  'CREATE INDEX IF NOT EXISTS query_storage_created_at ON query_storage_table (created_at)',
+  'CREATE INDEX IF NOT EXISTS query_storage_expires_at ON query_storage_table (expires_at)',
+  'CREATE INDEX IF NOT EXISTS tasks_post_action_status ON tasks_table (post_id, action, status)',
+  'CREATE INDEX IF NOT EXISTS tasks_status_created_at ON tasks_table (status, created_at)',
+  'CREATE INDEX IF NOT EXISTS follows_tags ON follows_table (tags)',
+];
+
 @DriftDatabase(
   tables: [
     IdentitiesTable,
@@ -30,32 +60,16 @@ class AppDatabase extends $AppDatabase {
   AppDatabase(super.e);
 
   @override
-  int get schemaVersion => 11;
+  int get schemaVersion => 12;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (m) {
       return m.createAll().then((_) async {
-        await customStatement('''
-              CREATE TRIGGER delete_identity_follows
-              AFTER DELETE ON identities_table
-              BEGIN
-                  DELETE FROM follows_table
-                  WHERE id IN (SELECT follow FROM follows_identities_table WHERE identity = OLD.id);
-              END;
-              CREATE TRIGGER delete_identity_histories
-              AFTER DELETE ON identities_table
-              BEGIN
-                  DELETE FROM histories_table
-                  WHERE id IN (SELECT history FROM histories_identities_table WHERE identity = OLD.id);
-              END;
-              CREATE TRIGGER delete_identity_tasks
-              AFTER DELETE ON identities_table
-              BEGIN
-                  DELETE FROM tasks_table
-                  WHERE id IN (SELECT task FROM tasks_identities_table WHERE identity = OLD.id);
-              END;
-            ''');
+        await customStatement(identityCascadeTriggers);
+        for (final sql in _hotPathIndexes) {
+          await customStatement(sql);
+        }
       });
     },
     onUpgrade: (m, from, to) async {
@@ -143,6 +157,11 @@ class AppDatabase extends $AppDatabase {
       if (from < 11) {
         await m.create(historiesVisited);
       }
+      if (from < 12) {
+        for (final sql in _hotPathIndexes) {
+          await customStatement(sql);
+        }
+      }
     },
     beforeOpen: (details) => customStatement('PRAGMA foreign_keys = ON'),
   );
@@ -155,14 +174,17 @@ class AppStorage {
     required this.temporaryFiles,
     required this.queryCache,
     required this.sqlite,
+    this.connectionSweeper,
   });
 
   final SharedPreferences preferences;
   final String temporaryFiles;
   final CachedQuery queryCache;
   final AppDatabase sqlite;
+  final ConnectionErrorSweeper? connectionSweeper;
 
   Future<void> close() async {
+    await connectionSweeper?.dispose();
     queryCache.deleteCache();
     await sqlite.close();
   }

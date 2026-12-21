@@ -3,25 +3,33 @@ import 'dart:io';
 
 import 'package:deep_pick/deep_pick.dart';
 import 'package:dio/dio.dart';
+import 'package:e1547/client/client.dart';
 import 'package:e1547/logs/logs.dart';
 import 'package:e1547/query/query.dart';
 import 'package:e1547/settings/settings.dart';
+import 'package:e1547/shared/shared.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:native_dio_adapter/native_dio_adapter.dart';
 import 'package:pub_semver/pub_semver.dart';
 
 class AppInfoClient {
-  AppInfoClient({required this.queryCache}) {
-    _dio.httpClientAdapter = NativeAdapter();
+  AppInfoClient({required this.queryCache, ProxyConfig? proxy}) {
+    _dio.httpClientAdapter = DrainingAdapter(proxyAwareAdapter(proxy));
     _dio.interceptors.add(LoggingDioInterceptor());
+    _dio.interceptors.add(AbortedCancelInterceptor());
   }
 
   final AppInfo info = AppInfo.instance;
   final CachedQuery queryCache;
   late final Dio _dio = Dio(
-    BaseOptions(headers: {HttpHeaders.userAgentHeader: info.userAgent}),
+    BaseOptions(
+      headers: {HttpHeaders.userAgentHeader: info.userAgent},
+      connectTimeout: const Duration(seconds: 30),
+      receiveTimeout: const Duration(seconds: 30),
+    ),
   );
+
+  void dispose() => _dio.close();
 
   Future<List<AppVersion>> getVersions() async {
     if (kDebugMode) return []; // Do not check for updates in debug mode

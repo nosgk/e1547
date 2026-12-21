@@ -1,14 +1,54 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:e1547/logs/logs.dart';
 import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_sub/flutter_sub.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:rxdart/rxdart.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 export 'package:media_kit_video/media_kit_video.dart';
+
+/// Keeps the screen awake while a video plays, logging platform failures
+/// instead of silently letting aggressive power managers dim the display.
+class VideoWakelock {
+  static final Logger _logger = Logger('VideoWakelock');
+
+  static Future<void> enable() async {
+    try {
+      await WakelockPlus.enable();
+    } on Object catch (e) {
+      _logger.warn('Failed to enable screen wakelock', {'error': '$e'});
+    }
+  }
+
+  static Future<void> disable() async {
+    try {
+      await WakelockPlus.disable();
+    } on Object catch (e) {
+      _logger.warn('Failed to release screen wakelock', {'error': '$e'});
+    }
+  }
+}
+
+/// Returns the true display aspect ratio from [params], honoring rotation tags.
+double? displayAspectOf(VideoParams params) {
+  int? width = params.dw ?? params.w;
+  int? height = params.dh ?? params.h;
+  if (params.rotate == 90 || params.rotate == 270) {
+    final int? swap = width;
+    width = height;
+    height = swap;
+  }
+  if (width == null || height == null || width <= 0 || height <= 0) {
+    return null;
+  }
+  return width / height;
+}
 
 class VideoPlayer extends Player {
   VideoPlayer({super.platformPlayer, PlayerConfiguration? configuration})
@@ -17,6 +57,7 @@ class VideoPlayer extends Player {
             configuration ??
             const PlayerConfiguration(bufferSize: 8 * 1024 * 1024),
       ) {
+    applyProxy(systemProxy.value);
     _subscriptions.addAll([
       stream.videoParams.listen((event) {
         _hasParams = event.w != null && event.h != null;
@@ -50,9 +91,37 @@ class VideoPlayer extends Player {
 
   bool get isInitialized => _initialized.value;
 
+  double? get displayAspect =>
+      _hasParams ? displayAspectOf(state.videoParams) : null;
+
+  Stream<double?> get displayAspectStream =>
+      stream.videoParams.map(displayAspectOf).distinct();
+
   bool _rendered = false;
   bool _hasParams = false;
   bool _failed = false;
+
+  bool get failed => _failed;
+
+  ProxyConfig? _appliedProxy;
+  Map<String, String>? _headers;
+
+  /// Applies the resolved Android system proxy to mpv so proxied hosts play.
+  void applyProxy(ProxyConfig? proxy) {
+    if (_appliedProxy == proxy) return;
+    _appliedProxy = proxy;
+    final Object? platformPlayer = platform;
+    if (platformPlayer is NativePlayer) {
+      final String value = proxy == null
+          ? ''
+          : 'http://${proxy.host}:${proxy.port}';
+      unawaited(
+        platformPlayer
+            .setProperty('http-proxy', value)
+            .catchError((Object _) {}),
+      );
+    }
+  }
 
   String? _media;
   String? get media => _media;
@@ -68,20 +137,35 @@ class VideoPlayer extends Player {
     _initialized.add(value);
   }
 
+  /// Marks this player as initialized for widget tests without a native handle.
+  @visibleForTesting
+  void markReadyForTest() {
+    _failed = false;
+    _rendered = true;
+    _hasParams = true;
+    _update();
+  }
+
   Future<void> load(
     String media, {
     Duration? position,
     bool play = false,
+    Map<String, String>? headers,
   }) async {
     _media = media;
     _failed = false;
     _hasParams = false;
     _rendered = false;
+    _headers = headers ?? _headers;
     _update();
+    applyProxy(systemProxy.value);
     if (platform case NativePlayer native) {
       await native.setProperty('stream-buffer-size', '32MiB');
     }
-    await open(Media(media, start: position), play: play);
+    await open(
+      Media(media, start: position, httpHeaders: _headers),
+      play: play,
+    );
     unawaited(
       controller.waitUntilFirstFrameRendered
           .then((_) {
@@ -112,13 +196,46 @@ class VideoPlayer extends Player {
 }
 
 class VideoService extends ChangeNotifier {
-  VideoService({bool muteVideos = false, VideoPlayer Function()? createPlayer})
-    : _muteVideos = muteVideos,
-      _createPlayer = createPlayer ?? VideoPlayer.new;
+  VideoService({
+    bool muteVideos = false,
+    VideoPlayer Function()? createPlayer,
+    ValueListenable<double>? rateSetting,
+    ValueListenable<bool>? resumeSetting,
+    VideoProgressStore? progressStore,
+    Map<String, String> Function()? headers,
+    int? maxLoaded,
+  }) : _muteVideos = muteVideos,
+       _createPlayer = createPlayer ?? VideoPlayer.new,
+       _rateSetting = rateSetting,
+       _resumeSetting = resumeSetting,
+       _progressStore = progressStore,
+       _headers = headers,
+       maxLoaded = maxLoaded ?? _defaultMaxLoaded {
+    _rateSetting?.addListener(_onRateSettingChanged);
+    systemProxy.addListener(_onSystemProxyChanged);
+  }
+
+  void _onSystemProxyChanged() {
+    final ProxyConfig? proxy = systemProxy.value;
+    for (final VideoPlayer player in _videos.values) {
+      player.applyProxy(proxy);
+    }
+  }
 
   static void ensureInitialized() => MediaKit.ensureInitialized();
 
-  // To prevent the app from crashing due tue OutOfMemoryErrors,
+  /// Pauses every loaded player (e.g. when the app lock engages).
+  static void pauseAll() {
+    for (final VideoPlayer player in _videos.values) {
+      unawaited(player.pause());
+    }
+  }
+
+  /// Whether any leased player is currently playing.
+  static bool get hasActivePlayer =>
+      _videos.values.any((player) => player.isLeased && player.state.playing);
+
+  // To prevent the app from crashing due to OutOfMemoryErrors,
   // the list of all loaded videos is global.
   static final Map<String, VideoPlayer> _videos = {};
 
@@ -128,9 +245,29 @@ class VideoService extends ChangeNotifier {
 
   final Logger _logger = Logger('Videos');
 
-  final int maxLoaded = 3;
+  final int maxLoaded;
+
+  static int get _defaultMaxLoaded {
+    if (!Platform.isAndroid) return 3;
+    try {
+      final match = RegExp(
+        r'MemTotal:\s+(\d+)\s+kB',
+      ).firstMatch(File('/proc/meminfo').readAsStringSync());
+      final int? totalKb = match == null ? null : int.parse(match.group(1)!);
+      if (totalKb == null) return 3;
+      if (totalKb < 2 * 1024 * 1024) return 1;
+      if (totalKb < 4 * 1024 * 1024) return 2;
+      return 3;
+    } on Object {
+      return 3;
+    }
+  }
 
   final VideoPlayer Function() _createPlayer;
+  final ValueListenable<double>? _rateSetting;
+  final ValueListenable<bool>? _resumeSetting;
+  final VideoProgressStore? _progressStore;
+  final Map<String, String> Function()? _headers;
 
   bool _muteVideos;
 
@@ -138,9 +275,46 @@ class VideoService extends ChangeNotifier {
 
   set muteVideos(bool value) {
     _muteVideos = value;
-    _videos.values.forEach((e) => e.setVolume(muteVideos ? 0 : 100));
+    for (final VideoPlayer player in _videos.values) {
+      player.setVolume(muteVideos ? 0 : 100);
+    }
     notifyListeners();
     _logger.debug('Videos muted: {muted}', {'muted': _muteVideos});
+  }
+
+  double get playbackRate => (_rateSetting?.value ?? 1.0).clamp(0.25, 4.0);
+
+  void _applyRate(VideoPlayer player, double rate) {
+    unawaited(Future<void>.sync(() => player.setRate(rate)).catchError((_) {}));
+  }
+
+  void _onRateSettingChanged() {
+    final double rate = playbackRate;
+    for (final VideoPlayer player in _videos.values) {
+      _applyRate(player, rate);
+    }
+    notifyListeners();
+  }
+
+  Duration? savedPositionFor(int postId) {
+    if (!(_resumeSetting?.value ?? true)) return null;
+    return _progressStore?.get(postId);
+  }
+
+  Future<void> saveProgress(
+    int postId, {
+    required Duration position,
+    required Duration duration,
+  }) async {
+    if (!(_resumeSetting?.value ?? true)) return;
+    await _progressStore?.save(postId, position: position, duration: duration);
+  }
+
+  @override
+  void dispose() {
+    _rateSetting?.removeListener(_onRateSettingChanged);
+    systemProxy.removeListener(_onSystemProxyChanged);
+    super.dispose();
   }
 
   VideoPlayer getVideo(String key, {Duration? seekTo, bool resume = false}) {
@@ -149,6 +323,7 @@ class VideoService extends ChangeNotifier {
     VideoPlayer? player = _videos.remove(key);
     if (player != null) {
       _videos[key] = player;
+      player.applyProxy(systemProxy.value);
       if (seekTo != null && seekTo > Duration.zero) {
         unawaited(player.seek(seekTo));
       }
@@ -179,10 +354,18 @@ class VideoService extends ChangeNotifier {
     }
     player = _idle.isNotEmpty ? _idle.removeAt(0) : _createPlayer();
     _videos[key] = player;
+    player.applyProxy(systemProxy.value);
     player.setPlaylistMode(PlaylistMode.single);
     player.setVolume(_muteVideos ? 0 : 100);
-    // TODO: this is missing client auth headers
-    unawaited(player.load(key, position: seekTo, play: resume));
+    _applyRate(player, playbackRate);
+    unawaited(
+      player.load(
+        key,
+        position: seekTo,
+        play: resume,
+        headers: _headers?.call(),
+      ),
+    );
     _logger.debug('Loaded {video}', {'video': key});
     return player;
   }
@@ -208,8 +391,15 @@ class VideoServiceProvider
     extends SubChangeNotifierProvider<Settings, VideoService> {
   VideoServiceProvider({super.child, TransitionBuilder? builder})
     : super(
-        create: (context, settings) =>
-            VideoService(muteVideos: settings.muteVideos.value),
+        create: (context, settings) => VideoService(
+          muteVideos: settings.muteVideos.value,
+          rateSetting: settings.videoPlaybackSpeed,
+          resumeSetting: settings.resumeVideoPlayback,
+          progressStore: VideoProgressStore(settings.preferences),
+          headers: () => {
+            HttpHeaders.userAgentHeader: AppInfo.instance.userAgent,
+          },
+        ),
         builder: (context, child) => Consumer2<VideoService, Settings>(
           builder: (context, service, settings, child) => SubListener(
             listenable: settings.muteVideos,

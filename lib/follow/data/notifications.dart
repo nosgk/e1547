@@ -10,6 +10,7 @@ import 'package:e1547/files/files.dart';
 import 'package:e1547/follow/follow.dart';
 import 'package:e1547/identity/identity.dart';
 import 'package:e1547/logs/logs.dart';
+import 'package:e1547/settings/data/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:e1547/traits/traits.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -43,12 +44,16 @@ Future<void> runFollowUpdates({
       ),
     );
 
-    await runClientFollowUpdate(
-      client: client,
-      database: storage.sqlite,
-      notifications: notifications,
-      cancelToken: cancelToken,
-    );
+    try {
+      await runClientFollowUpdate(
+        client: client,
+        database: storage.sqlite,
+        notifications: notifications,
+        cancelToken: cancelToken,
+      );
+    } finally {
+      client.dispose();
+    }
   }
 
   registerFollowBackgroundTask(allFollows);
@@ -74,10 +79,7 @@ Future<void> runClientFollowUpdate({
     query: FollowsQuery(types: [FollowType.notify]),
   );
 
-  final BaseCacheManager cache = createFileCache(
-    dio: client.dio,
-    database: database,
-  );
+  final BaseCacheManager cache = createFileCache(database: database);
 
   try {
     await updateFollowNotifications(
@@ -86,10 +88,41 @@ Future<void> runClientFollowUpdate({
       updated: updated,
       notifications: notifications,
       cache: cache,
+      hideContent: await readHideNotificationContentPreference(),
     );
   } finally {
     await cache.dispose();
   }
+}
+
+/// The text and media a follow notification shows.
+typedef FollowNotificationContent = ({
+  String title,
+  String body,
+  bool showThumbnail,
+});
+
+/// Describes what a follow notification displays, redacting title, body, and
+/// thumbnail when [hideContent] is enabled.
+FollowNotificationContent describeFollowNotification({
+  required Follow follow,
+  required int unseen,
+  required bool hideContent,
+}) {
+  if (hideContent) {
+    return (
+      title: 'New posts!'.tr,
+      body: 'Open app to view'.tr,
+      showThumbnail: false,
+    );
+  }
+  return (
+    title: follow.name,
+    body: unseen == 1
+        ? 'has a new post!'.tr
+        : 'has {count} new posts!'.trArgs({'count': '$unseen'}),
+    showThumbnail: true,
+  );
 }
 
 Future<void> updateFollowNotifications({
@@ -98,6 +131,7 @@ Future<void> updateFollowNotifications({
   required List<Follow> updated,
   required FlutterLocalNotificationsPlugin notifications,
   required BaseCacheManager cache,
+  bool hideContent = false,
 }) async {
   final Logger logger = Logger('FollowNotifications', {'identity': identity});
 
@@ -117,7 +151,12 @@ Future<void> updateFollowNotifications({
   }
 
   for (final MapEntry(key: follow, value: unseen) in updates.entries) {
-    String? thumbnail = follow.thumbnail;
+    final FollowNotificationContent content = describeFollowNotification(
+      follow: follow,
+      unseen: unseen,
+      hideContent: hideContent,
+    );
+    String? thumbnail = content.showThumbnail ? follow.thumbnail : null;
     String? picture;
     if (thumbnail != null) {
       try {
@@ -139,13 +178,11 @@ Future<void> updateFollowNotifications({
 
     NotificationDetails notificationDetails = _createNotificationDetails(
       thumbnailPath: picture,
+      hideContent: hideContent,
     );
 
-    String title = follow.name;
-    String description = 'has $unseen new posts!';
-    if (unseen == 1) {
-      description = 'has a new post!';
-    }
+    String title = content.title;
+    String description = content.body;
 
     await notifications.show(
       id: follow.id,
@@ -173,6 +210,7 @@ Future<void> updateFollowNotifications({
       if (grouped.length > 3) {
         NotificationDetails notificationDetails = _createNotificationDetails(
           summary: true,
+          hideContent: hideContent,
         );
         await notifications.show(
           id: followsBackgroundTaskKey.hashCode,
@@ -201,6 +239,7 @@ Future<void> updateFollowNotifications({
 NotificationDetails _createNotificationDetails({
   String? thumbnailPath,
   bool? summary,
+  bool hideContent = false,
 }) {
   return NotificationDetails(
     android: AndroidNotificationDetails(
@@ -218,6 +257,7 @@ NotificationDetails _createNotificationDetails({
           : null,
       groupKey: followsBackgroundTaskKey,
       setAsGroupSummary: summary ?? false,
+      visibility: hideContent ? NotificationVisibility.secret : null,
     ),
     iOS: DarwinNotificationDetails(
       threadIdentifier: followsBackgroundTaskKey,

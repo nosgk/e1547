@@ -134,7 +134,70 @@ class TaskRepository extends DatabaseAccessor<GeneratedDatabase>
     return selectable.map((row) => row.read(count)!).watchSingle().future;
   }
 
-  Future<Task> add(TaskRequest item, int identity) async {
+  /// Returns the post IDs among [postIds] that already have a completed
+  /// download task (regardless of identity).
+  Future<Set<int>> findDownloadedPostIds(Iterable<int> postIds) async {
+    final ids = postIds.toSet();
+    if (ids.isEmpty) return const {};
+    final rows =
+        await (select(tasksTable)
+              ..where((tbl) => tbl.postId.isIn(ids))
+              ..where((tbl) => tbl.action.equals(TaskAction.download.name))
+              ..where((tbl) => tbl.status.equals(TaskStatus.completed.name)))
+            .get();
+    return {for (final row in rows) row.postId};
+  }
+
+  static bool _matchesRequest(Task candidate, TaskRequest request) {
+    if (candidate.action != request.action ||
+        candidate.postId != request.postId) {
+      return false;
+    }
+    if (request.action == TaskAction.download &&
+        candidate.metadata?.fileUrl != request.metadata?.fileUrl) {
+      return false;
+    }
+    return true;
+  }
+
+  static Task? _activeDuplicateIn(List<Task> activeForPost, TaskRequest item) {
+    if (item.action == TaskAction.download) {
+      for (final Task candidate in activeForPost) {
+        if (_matchesRequest(candidate, item)) return candidate;
+      }
+      return null;
+    }
+    final TaskLane lane = item.action.laneOf(item.postId);
+    Task? latestInLane;
+    for (final Task candidate in activeForPost) {
+      if (candidate.action.laneOf(candidate.postId) == lane) {
+        latestInLane = candidate;
+      }
+    }
+    if (latestInLane != null && _matchesRequest(latestInLane, item)) {
+      return latestInLane;
+    }
+    return null;
+  }
+
+  Future<Task?> _findActiveDuplicate(TaskRequest request, int identity) async {
+    final List<Task> candidates =
+        await (select(tasksTable)
+              ..where((tbl) => _identityQuery(tbl, identity))
+              ..where((tbl) => tbl.postId.equals(request.postId))
+              ..where(
+                (tbl) => tbl.status.isIn(
+                  [TaskStatus.pending, TaskStatus.running].map((e) => e.name),
+                ),
+              )
+              ..orderBy([(t) => OrderingTerm(expression: t.id)]))
+            .get();
+    return _activeDuplicateIn(candidates, request);
+  }
+
+  Future<Task> add(TaskRequest item, int identity) => transaction(() async {
+    final Task? duplicate = await _findActiveDuplicate(item, identity);
+    if (duplicate != null) return duplicate;
     final Task task = await into(tasksTable).insertReturning(
       TaskCompanion(
         action: Value(item.action),
@@ -148,7 +211,7 @@ class TaskRepository extends DatabaseAccessor<GeneratedDatabase>
       TaskIdentityCompanion(identity: Value(identity), task: Value(task.id)),
     );
     return task;
-  }
+  });
 
   Future<Map<TaskLane, TaskAction>> queuedActions({int? identity}) async {
     final List<Task> active = await _querySelect(
@@ -164,8 +227,35 @@ class TaskRepository extends DatabaseAccessor<GeneratedDatabase>
   Future<List<Task>> addAll(Iterable<TaskRequest> items, int identity) =>
       transaction(() async {
         final DateTime now = DateTime.now();
+        final List<TaskRequest> requests = items.toList();
+        if (requests.isEmpty) return const [];
+        final Map<int, List<Task>> activeByPost = {};
+        final List<Task> existing =
+            await (select(tasksTable)
+                  ..where((tbl) => _identityQuery(tbl, identity))
+                  ..where(
+                    (tbl) =>
+                        tbl.postId.isIn(requests.map((e) => e.postId).toSet()),
+                  )
+                  ..where(
+                    (tbl) => tbl.status.isIn(
+                      [
+                        TaskStatus.pending,
+                        TaskStatus.running,
+                      ].map((e) => e.name),
+                    ),
+                  )
+                  ..orderBy([(t) => OrderingTerm(expression: t.id)]))
+                .get();
+        for (final Task candidate in existing) {
+          (activeByPost[candidate.postId] ??= []).add(candidate);
+        }
         final List<Task> created = [];
-        for (final item in items) {
+        for (final item in requests) {
+          final List<Task> postTasks = activeByPost[item.postId] ?? const [];
+          if (_activeDuplicateIn(postTasks, item) != null) {
+            continue;
+          }
           final Task task = await into(tasksTable).insertReturning(
             TaskCompanion(
               action: Value(item.action),
@@ -176,20 +266,23 @@ class TaskRepository extends DatabaseAccessor<GeneratedDatabase>
             ),
           );
           created.add(task);
+          (activeByPost[item.postId] ??= []).add(task);
         }
-        await batch((b) {
-          b.insertAll(
-            tasksIdentitiesTable,
-            created
-                .map(
-                  (task) => TaskIdentityCompanion(
-                    identity: Value(identity),
-                    task: Value(task.id),
-                  ),
-                )
-                .toList(),
-          );
-        });
+        if (created.isNotEmpty) {
+          await batch((b) {
+            b.insertAll(
+              tasksIdentitiesTable,
+              created
+                  .map(
+                    (task) => TaskIdentityCompanion(
+                      identity: Value(identity),
+                      task: Value(task.id),
+                    ),
+                  )
+                  .toList(),
+            );
+          });
+        }
         return created;
       });
 

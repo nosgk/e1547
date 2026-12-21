@@ -11,29 +11,87 @@ class PostList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PostPageQueryBuilder(
-    builder: (context, state, query) => PullToRefresh.noted(
-      onRefresh: () async {
-        final List<int>? before = query.state.data?.pages.firstOrNull;
-        await query.invalidate();
-        if (query.state.isError) return RefreshNote('Failed to refresh'.tr);
-        if (before != null &&
-            listEquals(before, query.state.data?.pages.firstOrNull)) {
-          return RefreshNote('Up to date'.tr);
-        }
-        return null;
-      },
-      child: CustomScrollView(
-        primary: true,
-        slivers: [
-          SliverPadding(
-            padding: defaultActionListPadding,
-            sliver: SliverPostList(displayType: displayType),
-          ),
-        ],
-      ),
-    ),
+    builder: (context, state, query) {
+      final scrollController = PrimaryScrollController.of(context);
+      return PullToRefresh.noted(
+        onRefresh: () async {
+          final List<Object>? before = query.state.data?.pages.firstOrNull;
+          await query.invalidate();
+          if (query.state.isError) return RefreshNote('Failed to refresh'.tr);
+          if (before != null &&
+              listEquals(before, query.state.data?.pages.firstOrNull)) {
+            return RefreshNote('Up to date'.tr);
+          }
+          return null;
+        },
+        child: CustomScrollView(
+          primary: true,
+          slivers: [
+            if (state.error case final error?
+                when isConnectionError(error) &&
+                    (state.data?.pages.isNotEmpty ?? false))
+              SliverToBoxAdapter(
+                child: _OfflineBanner(onRetry: query.invalidate),
+              ),
+            SliverPadding(
+              padding: defaultListPadding,
+              sliver: SliverPostList(displayType: displayType),
+            ),
+            SliverPadding(
+              padding: defaultListPadding.copyWith(
+                bottom: defaultActionListPadding.bottom,
+              ),
+              sliver: SliverToBoxAdapter(
+                child: PostListFooter(
+                  state: state,
+                  query: query,
+                  scrollController: scrollController,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    },
   );
 }
+
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: Row(
+          children: [
+            const Icon(Icons.cloud_off, size: 18),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Offline · showing cached posts'.tr,
+                style: theme.textTheme.bodyMedium,
+              ),
+            ),
+            TextButton(onPressed: onRetry, child: Text('Retry'.tr)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Text postListError(Object? error) => switch (error) {
+  final connectionError when isConnectionError(connectionError) => Text(
+    'No connection'.tr,
+  ),
+  _ => Text('Failed to load posts'.tr),
+};
 
 class SliverPostList extends StatelessWidget {
   const SliverPostList({super.key, this.displayType});
@@ -42,21 +100,32 @@ class SliverPostList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => PostPageQueryBuilder(
-    builder: (context, state, query) => switch (displayType ??
-        context.watch<PostDisplayController?>()?.value ??
-        PostDisplayType.grid) {
-      PostDisplayType.grid => PostGridSliver(
-        state: state.paging,
-        fetchNextPage: query.getNextPage,
-      ),
-      PostDisplayType.comic => PostComicSliver(
-        state: state.paging,
-        fetchNextPage: query.getNextPage,
-      ),
-      PostDisplayType.timeline => PostTimelineSliver(
-        state: state.paging,
-        fetchNextPage: query.getNextPage,
-      ),
+    builder: (context, state, query) {
+      final paging = state.paging.copyWith(
+        hasNextPage: switch (state) {
+          InfiniteQuerySuccess e => e.hasNextPage,
+          _ => query.hasNextPage(),
+        },
+      );
+      return switch (displayType ??
+          context.watch<PostDisplayController?>()?.value ??
+          PostDisplayType.grid) {
+        PostDisplayType.grid => PostGridSliver(
+          state: paging,
+          fetchNextPage: query.getNextPage,
+          onRetryFirstPage: query.invalidate,
+        ),
+        PostDisplayType.comic => PostComicSliver(
+          state: paging,
+          fetchNextPage: query.getNextPage,
+          onRetryFirstPage: query.invalidate,
+        ),
+        PostDisplayType.timeline => PostTimelineSliver(
+          state: paging,
+          fetchNextPage: query.getNextPage,
+          onRetryFirstPage: query.invalidate,
+        ),
+      };
     },
   );
 }
@@ -66,10 +135,12 @@ class PostGridSliver extends StatelessWidget {
     super.key,
     required this.state,
     required this.fetchNextPage,
+    this.onRetryFirstPage,
   });
 
-  final PagingState<int, Post> state;
+  final PagingState<Object, Post> state;
   final VoidCallback fetchNextPage;
+  final VoidCallback? onRetryFirstPage;
 
   @override
   Widget build(BuildContext context) {
@@ -77,8 +148,9 @@ class PostGridSliver extends StatelessWidget {
       ItemWidgetBuilder<Post> itemBuilder,
     ) => defaultPagedChildBuilderDelegate<Post>(
       onRetry: fetchNextPage,
+      onRetryFirstPage: onRetryFirstPage ?? fetchNextPage,
       onEmpty: Text('No posts'.tr),
-      onError: Text('Failed to load posts'.tr),
+      onError: postListError(state.error),
       onEnd: Text('No more posts'.tr),
       itemBuilder: itemBuilder,
     );
@@ -88,13 +160,13 @@ class PostGridSliver extends StatelessWidget {
       child: PostTile(post: item),
     );
 
-    return SliverSkeletonPaging<Post>(
+    return SliverObjectSkeletonPaging<Post>(
       state: state,
       fetchNextPage: fetchNextPage,
       ghost: PostGhost.new,
       builder: (context, state, fetchNextPage) =>
           switch (TileLayout.of(context).stagger) {
-            GridQuilt.square => PagedSliverGrid<int, Post>(
+            GridQuilt.square => PagedSliverGrid<Object, Post>(
               showNewPageErrorIndicatorAsGridChild: false,
               showNewPageProgressIndicatorAsGridChild: false,
               showNoMoreItemsIndicatorAsGridChild: false,
@@ -106,7 +178,7 @@ class PostGridSliver extends StatelessWidget {
                 childAspectRatio: 1 / TileLayout.of(context).tileHeightFactor,
               ),
             ),
-            GridQuilt.vertical => PagedSliverMasonryGrid<int, Post>.count(
+            GridQuilt.vertical => PagedSliverMasonryGrid<Object, Post>.count(
               showNewPageErrorIndicatorAsGridChild: false,
               showNewPageProgressIndicatorAsGridChild: false,
               showNoMoreItemsIndicatorAsGridChild: false,
@@ -130,14 +202,16 @@ class PostComicSliver extends StatelessWidget {
     super.key,
     required this.state,
     required this.fetchNextPage,
+    this.onRetryFirstPage,
   });
 
-  final PagingState<int, Post> state;
+  final PagingState<Object, Post> state;
   final VoidCallback fetchNextPage;
+  final VoidCallback? onRetryFirstPage;
 
   @override
   Widget build(BuildContext context) {
-    return SliverSkeletonPaging<Post>(
+    return SliverObjectSkeletonPaging<Post>(
       state: state,
       fetchNextPage: fetchNextPage,
       ghost: PostGhost.new,
@@ -146,8 +220,9 @@ class PostComicSliver extends StatelessWidget {
         fetchNextPage: fetchNextPage,
         builderDelegate: defaultPagedChildBuilderDelegate<Post>(
           onRetry: fetchNextPage,
+          onRetryFirstPage: onRetryFirstPage ?? fetchNextPage,
           onEmpty: Text('No posts'.tr),
-          onError: Text('Failed to load posts'.tr),
+          onError: postListError(state.error),
           onEnd: Text('No more posts'.tr),
           itemBuilder: (context, item, index) => Padding(
             padding:
@@ -168,14 +243,16 @@ class PostTimelineSliver extends StatelessWidget {
     super.key,
     required this.state,
     required this.fetchNextPage,
+    this.onRetryFirstPage,
   });
 
-  final PagingState<int, Post> state;
+  final PagingState<Object, Post> state;
   final VoidCallback fetchNextPage;
+  final VoidCallback? onRetryFirstPage;
 
   @override
   Widget build(BuildContext context) {
-    return SliverSkeletonPaging<Post>(
+    return SliverObjectSkeletonPaging<Post>(
       state: state,
       fetchNextPage: fetchNextPage,
       ghost: PostGhost.new,
@@ -184,8 +261,9 @@ class PostTimelineSliver extends StatelessWidget {
         fetchNextPage: fetchNextPage,
         builderDelegate: defaultPagedChildBuilderDelegate<Post>(
           onRetry: fetchNextPage,
+          onRetryFirstPage: onRetryFirstPage ?? fetchNextPage,
           onEmpty: Text('No posts'.tr),
-          onError: Text('Failed to load posts'.tr),
+          onError: postListError(state.error),
           onEnd: Text('No more posts'.tr),
           itemBuilder: (context, item, index) => Padding(
             padding:

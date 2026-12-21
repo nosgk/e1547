@@ -33,4 +33,54 @@ extension PoolQuerying on PoolClient {
         queryFn: (key) =>
             page(page: key, query: query).then(poolCache.savePage),
       );
+
+  Query<({Pool? previous, Pool? next})> useAdjacentChapters({
+    required Pool pool,
+  }) => Query(
+    cache: queryCache,
+    key: [...queryKey, 'adjacent_chapters', pool.id],
+    queryFn: () async {
+      final PoolChapterInfo? info = parsePoolChapter(pool.name);
+      final PoolDescriptionLinks descLinks = parsePoolDescriptionLinks(
+        pool.description,
+        currentPoolId: pool.id,
+      );
+      Pool? previous;
+      Pool? next;
+
+      if (info != null) {
+        final List<Pool> candidates = await page(
+          limit: 40,
+          query: {
+            'search[name_matches]': '${info.searchPrefix}*',
+            'search[order]': 'name',
+          },
+        );
+        poolCache.savePage(candidates);
+        final adj = findAdjacentChapters(pool, candidates);
+        previous = adj.previous;
+        next = adj.next;
+      }
+
+      Future<Pool?> resolvePool(int? id) async {
+        if (id == null || id == pool.id) return null;
+        final cached = poolCache.get(id);
+        if (cached != null) return cached;
+        try {
+          final fetched = await get(id: id);
+          poolCache.savePage([fetched]);
+          return fetched;
+        } on Object {
+          return null;
+        }
+      }
+
+      previous ??= await resolvePool(descLinks.previousId);
+      next ??= await resolvePool(descLinks.nextId);
+      if (previous == null && next == null && descLinks.allIds.length == 1) {
+        next = await resolvePool(descLinks.allIds.first);
+      }
+      return (previous: previous, next: next);
+    },
+  );
 }

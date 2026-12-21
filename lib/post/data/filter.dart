@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:e1547/client/client.dart';
 import 'package:e1547/post/post.dart';
 import 'package:e1547/query/query.dart';
+import 'package:e1547/settings/settings.dart';
 import 'package:flutter/foundation.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
@@ -8,24 +11,65 @@ part 'filter.freezed.dart';
 
 class PostFilter extends FilterController<Post>
     implements ValueNotifier<PostFilterValue> {
-  PostFilter(this.client, [PostFilterValue? value])
+  PostFilter(this.client, [PostFilterValue? value, this.settings])
     : _value = value ?? const PostFilterValue() {
     client.traits.addListener(_updateDenyList);
+    settings?.denylistEnabled.addListener(_updateDenyList);
+    settings?.artistTagBlockEnabled.addListener(_updateDenyList);
+    settings?.artistTagBlockTriggers.addListener(_updateDenyList);
+    settings?.artistTagBlockedArtists.addListener(_updateDenyList);
   }
 
   final Client client;
+  final Settings? settings;
 
   PostFilterValue _value;
 
   final Map<int, _PostFilterCache> _filterCache = {};
+  final Set<String> _pendingDiscoveredArtists = {};
+  bool _flushScheduled = false;
 
   static const Duration _staleAfter = Duration(minutes: 5);
 
   DateTime _evictedAt = DateTime.now();
 
+  bool get _denylistMasterEnabled =>
+      settings?.denylistEnabled.value ??
+      client.storage.preferences.getBool('denylistEnabled') ??
+      true;
+
+  List<String> get denylist =>
+      _denylistMasterEnabled ? client.traits.value.denylist : const [];
+
   void _updateDenyList() {
     _filterCache.clear();
     notifyListeners();
+  }
+
+  void _recordDiscoveredArtists(Iterable<String> artists) {
+    final Settings? active = settings;
+    if (active == null || !active.artistTagBlockEnabled.value) return;
+    final Set<String> existing = active.artistTagBlockedArtists.value.toSet();
+    bool added = false;
+    for (final artist in artists) {
+      if (!existing.contains(artist) && _pendingDiscoveredArtists.add(artist)) {
+        added = true;
+      }
+    }
+    if (!added || _flushScheduled) return;
+    _flushScheduled = true;
+    scheduleMicrotask(() {
+      _flushScheduled = false;
+      if (_pendingDiscoveredArtists.isEmpty) return;
+      final merged = {
+        ...active.artistTagBlockedArtists.value,
+        ..._pendingDiscoveredArtists,
+      }.toList()..sort();
+      _pendingDiscoveredArtists.clear();
+      if (!listEquals(merged, active.artistTagBlockedArtists.value)) {
+        active.artistTagBlockedArtists.value = merged;
+      }
+    });
   }
 
   @override
@@ -112,7 +156,39 @@ class PostFilter extends FilterController<Post>
 
     if (cached == null ||
         (!identical(cached.post, post) && cached.hash != post.hashCode)) {
-      final deniers = post.getDeniers(client.traits.value.denylist).toList();
+      final List<String> activeDenylist = denylist;
+      final List<String> deniers = activeDenylist.isEmpty
+          ? <String>[]
+          : post.getDeniers(activeDenylist).toList();
+      final Settings? activeSettings = settings;
+      if (_denylistMasterEnabled &&
+          activeSettings != null &&
+          activeSettings.artistTagBlockEnabled.value) {
+        final Set<String> triggers = activeSettings.artistTagBlockTriggers.value
+            .map((e) => e.trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+        final Set<String> blockedArtists = activeSettings
+            .artistTagBlockedArtists
+            .value
+            .map((e) => e.trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toSet();
+        final Set<String> newlyTriggered =
+            ArtistTagBlocker.findTriggeredArtists([post], triggers);
+        if (newlyTriggered.isNotEmpty) {
+          _recordDiscoveredArtists(newlyTriggered);
+        }
+        final List<String> artistEntries = ArtistTagBlocker.matchedEntries(
+          post,
+          enabled: true,
+          blockedArtists: {...blockedArtists, ...newlyTriggered},
+          triggerTags: triggers,
+        );
+        for (final entry in artistEntries) {
+          if (!deniers.contains(entry)) deniers.add(entry);
+        }
+      }
       _filterCache[post.id] = (
         post: post,
         hash: post.hashCode,
@@ -139,7 +215,7 @@ class PostFilter extends FilterController<Post>
   }
 
   bool blocks(PostSummary post) {
-    if (!denying) return false;
+    if (!denying || !_denylistMasterEnabled) return false;
     return entriesFor(post).any((entry) => !allowedEntries.contains(entry));
   }
 
@@ -151,12 +227,16 @@ class PostFilter extends FilterController<Post>
   @override
   void dispose() {
     client.traits.removeListener(_updateDenyList);
+    settings?.denylistEnabled.removeListener(_updateDenyList);
+    settings?.artistTagBlockEnabled.removeListener(_updateDenyList);
+    settings?.artistTagBlockTriggers.removeListener(_updateDenyList);
+    settings?.artistTagBlockedArtists.removeListener(_updateDenyList);
     super.dispose();
   }
 }
 
 class FavoritePostFilter extends PostFilter {
-  FavoritePostFilter(super.client, [super.value]);
+  FavoritePostFilter(super.client, [super.value, super.settings]);
 
   @override
   bool allows(PostSummary post) {

@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:clock/clock.dart';
+import 'package:e1547/app/data/pin.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,13 +17,17 @@ class PinEntry extends StatefulWidget {
     this.extraKey,
     this.message,
     this.onCancel,
+    this.attempts,
+    this.lockedUntil,
   });
 
   final String title;
-  final String? Function(String pin) onEntered;
+  final FutureOr<String?> Function(String pin) onEntered;
   final Widget? extraKey;
   final String? message;
   final VoidCallback? onCancel;
+  final ValueNotifier<int>? attempts;
+  final ValueNotifier<int>? lockedUntil;
 
   @override
   State<PinEntry> createState() => _PinEntryState();
@@ -30,6 +36,11 @@ class PinEntry extends StatefulWidget {
 class _PinEntryState extends State<PinEntry> {
   String _pin = '';
   String? _error;
+  bool _verifying = false;
+  DateTime? _cooldownUntil;
+  Timer? _cooldownTimer;
+
+  bool get _cooling => _cooldownUntil != null;
 
   static final Map<LogicalKeyboardKey, String> _digitKeys = {
     LogicalKeyboardKey.digit0: '0',
@@ -55,6 +66,21 @@ class _PinEntryState extends State<PinEntry> {
   };
 
   @override
+  void initState() {
+    super.initState();
+    final int until = widget.lockedUntil?.value ?? 0;
+    if (until > 0) {
+      final int now = clock.now().millisecondsSinceEpoch;
+      final int clamped = min(until, now + PinBackoff.maxDelay.inMilliseconds);
+      widget.lockedUntil?.value = clamped;
+      if (clamped > now) {
+        _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(clamped);
+        _runCooldownTimer();
+      }
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant PinEntry oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title != widget.title) {
@@ -63,7 +89,57 @@ class _PinEntryState extends State<PinEntry> {
     }
   }
 
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  void _runCooldownTimer() {
+    _cooldownTimer?.cancel();
+    _cooldownTimer = Timer(const Duration(seconds: 1), () {
+      if (!mounted || _cooldownUntil == null) return;
+      final DateTime now = clock.now();
+      final int cap =
+          now.millisecondsSinceEpoch + PinBackoff.maxDelay.inMilliseconds;
+      if (_cooldownUntil!.millisecondsSinceEpoch > cap) {
+        setState(() {
+          _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(cap);
+          widget.lockedUntil?.value = cap;
+        });
+      }
+      if (!now.isBefore(_cooldownUntil!)) {
+        setState(() {
+          _cooldownUntil = null;
+          _error = null;
+        });
+      } else {
+        setState(() {});
+        _runCooldownTimer();
+      }
+    });
+  }
+
+  void _registerFailure() {
+    final ValueNotifier<int>? attempts = widget.attempts;
+    if (attempts == null) return;
+    final int failures = attempts.value + 1;
+    attempts.value = failures;
+    final Duration delay = PinBackoff.delayFor(failures);
+    if (delay > Duration.zero) {
+      final DateTime now = clock.now();
+      final int until = min(
+        PinBackoff.nextUntil(widget.lockedUntil?.value, failures, now),
+        now.millisecondsSinceEpoch + PinBackoff.maxDelay.inMilliseconds,
+      );
+      _cooldownUntil = DateTime.fromMillisecondsSinceEpoch(until);
+      widget.lockedUntil?.value = until;
+      _runCooldownTimer();
+    }
+  }
+
   void _digit(String digit) {
+    if (_cooling || _verifying) return;
     if (_error != null) {
       _error = null;
       _pin = '';
@@ -71,13 +147,41 @@ class _PinEntryState extends State<PinEntry> {
     if (_pin.length >= pinLength) return;
     setState(() => _pin += digit);
     if (_pin.length == pinLength) {
-      final String? error = widget.onEntered(_pin);
-      if (error != null) setState(() => _error = error);
+      final String candidate = _pin;
+      final FutureOr<String?> result = widget.onEntered(candidate);
+      if (result is Future<String?>) {
+        setState(() => _verifying = true);
+        unawaited(
+          result.then((error) {
+            if (!mounted) return;
+            setState(() {
+              _verifying = false;
+              if (error != null) {
+                _error = error;
+                _registerFailure();
+                if (_cooling) _pin = '';
+              } else {
+                widget.attempts?.value = 0;
+                widget.lockedUntil?.value = 0;
+              }
+            });
+          }),
+        );
+      } else if (result != null) {
+        setState(() {
+          _error = result;
+          _registerFailure();
+          if (_cooling) _pin = '';
+        });
+      } else {
+        widget.attempts?.value = 0;
+        widget.lockedUntil?.value = 0;
+      }
     }
   }
 
   void _delete() {
-    if (_pin.isEmpty) return;
+    if (_cooling || _verifying || _pin.isEmpty) return;
     setState(() {
       _error = null;
       _pin = _pin.substring(0, _pin.length - 1);
@@ -106,10 +210,27 @@ class _PinEntryState extends State<PinEntry> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final String? line = _error ?? widget.message;
+    String? line = _error ?? widget.message;
+    bool isError = _error != null;
+    if (_cooling) {
+      final int seconds = _cooldownUntil!
+          .difference(clock.now())
+          .inSeconds
+          .clamp(1, Duration.secondsPerDay);
+      line = 'Too many attempts. Try again in {seconds}s.'.trArgs({
+        'seconds': '$seconds',
+      });
+      isError = true;
+    }
     Widget key(String digit) => PinKey(
-      onTap: () => _digit(digit),
-      child: Text(digit, style: const TextStyle(fontSize: 26)),
+      onTap: _cooling ? null : () => _digit(digit),
+      child: Text(
+        digit,
+        style: TextStyle(
+          fontSize: 26,
+          color: _cooling ? dimTextColor(context) : null,
+        ),
+      ),
     );
     final Widget heading = Column(
       mainAxisSize: MainAxisSize.min,
@@ -120,19 +241,22 @@ class _PinEntryState extends State<PinEntry> {
           style: theme.textTheme.headlineSmall?.copyWith(height: 32 / 24),
         ),
         const SizedBox(height: 28),
-        PinDots(filled: _pin.length, error: _error != null),
+        PinDots(filled: _pin.length, error: isError),
         const SizedBox(height: 16),
         SizedBox(
           height: 20,
           child: line == null
               ? null
-              : Text(
-                  line,
-                  style: TextStyle(
-                    fontSize: 14,
-                    color: _error != null
-                        ? Theme.of(context).colorScheme.error
-                        : dimTextColor(context),
+              : Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    line,
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: isError
+                          ? Theme.of(context).colorScheme.error
+                          : dimTextColor(context),
+                    ),
                   ),
                 ),
         ),
@@ -158,8 +282,11 @@ class _PinEntryState extends State<PinEntry> {
             key('0'),
             PinKey(
               surface: false,
-              onTap: _delete,
-              child: Icon(Icons.backspace, color: dimTextColor(context)),
+              onTap: _cooling ? null : _delete,
+              child: Tooltip(
+                message: 'Backspace'.tr,
+                child: Icon(Icons.backspace, color: dimTextColor(context)),
+              ),
             ),
           ],
         ),
@@ -224,7 +351,7 @@ class PinKey extends StatelessWidget {
     this.surface = true,
   });
 
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
   final Widget child;
   final bool surface;
 
@@ -305,7 +432,7 @@ class _PinSetupPageState extends State<PinSetupPage> {
     }
     setState(() {
       _first = null;
-      _message = 'The two did not match';
+      _message = 'The two did not match'.tr;
     });
     return null;
   }
@@ -316,7 +443,7 @@ class _PinSetupPageState extends State<PinSetupPage> {
     body: SafeArea(
       top: false,
       child: PinEntry(
-        title: _first == null ? 'Create a PIN' : 'Confirm your PIN',
+        title: _first == null ? 'Create a PIN'.tr : 'Confirm your PIN'.tr,
         message: _message,
         onEntered: _entered,
         onCancel: () => Navigator.of(context).maybePop(),

@@ -4,21 +4,39 @@ import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:flutter/material.dart';
 
-class OnboardingScreen extends StatelessWidget {
+class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key});
 
   @override
+  State<OnboardingScreen> createState() => _OnboardingScreenState();
+}
+
+class _OnboardingScreenState extends State<OnboardingScreen> {
+  VoidCallback? _stepBack;
+
+  @override
   Widget build(BuildContext context) {
-    // Needs its own navigator for overlay widgets.
-    return Navigator(
-      onGenerateRoute: (_) =>
-          MaterialPageRoute(builder: (context) => const _OnboardingPager()),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _stepBack?.call();
+      },
+      child: Navigator(
+        // Needs its own navigator for overlay widgets.
+        onGenerateRoute: (_) => MaterialPageRoute(
+          builder: (context) =>
+              _OnboardingPager(onBackRegistered: (back) => _stepBack = back),
+        ),
+      ),
     );
   }
 }
 
 class _OnboardingPager extends StatefulWidget {
-  const _OnboardingPager();
+  const _OnboardingPager({required this.onBackRegistered});
+
+  final ValueChanged<VoidCallback?> onBackRegistered;
 
   @override
   State<_OnboardingPager> createState() => _OnboardingPagerState();
@@ -29,6 +47,12 @@ class _OnboardingPagerState extends State<_OnboardingPager> {
   int page = 0;
   static const int pages = 4;
 
+  @override
+  void initState() {
+    super.initState();
+    widget.onBackRegistered(back);
+  }
+
   void complete() => context.read<Settings>().onboardingSeen.value = true;
 
   void next() => controller.nextPage(
@@ -36,13 +60,17 @@ class _OnboardingPagerState extends State<_OnboardingPager> {
     curve: Curves.easeOutCubic,
   );
 
-  void back() => controller.previousPage(
-    duration: defaultAnimationDuration,
-    curve: Curves.easeOutCubic,
-  );
+  void back() {
+    if (page <= 0) return;
+    controller.previousPage(
+      duration: defaultAnimationDuration,
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   @override
   void dispose() {
+    widget.onBackRegistered(null);
     controller.dispose();
     super.dispose();
   }

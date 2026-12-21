@@ -20,7 +20,8 @@ class PostsPage extends StatelessWidget {
     final client = context.watch<Client>();
     return RouterDrawerEntry<PostsPage>(
       child: FilterControllerProvider(
-        create: (_) => PostFilter(client),
+        create: (context) =>
+            PostFilter(client, null, context.read<Settings?>()),
         keys: (_) => [client],
         child: ChangeNotifierProvider(
           create: (_) => PostParamsController(initial: params),
@@ -57,6 +58,7 @@ class PostsPage extends StatelessWidget {
                             const PoolOrderSwitch(),
                           ],
                           const DrawerDenySwitch(),
+                          DrawerPageJumper(state: state, query: query),
                           DrawerTagCounter(
                             posts: state.data?.pages.expand((p) => p).toList(),
                             error: state.error,

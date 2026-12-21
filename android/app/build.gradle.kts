@@ -89,4 +89,12 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    implementation("androidx.core:core:1.13.1")
+    implementation("androidx.biometric:biometric:1.1.0")
+}
+
+configurations.all {
+    resolutionStrategy {
+        force("androidx.core:core:1.17.0")
+    }
 }

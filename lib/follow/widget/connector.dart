@@ -4,6 +4,7 @@ import 'package:e1547/follow/follow.dart';
 import 'package:e1547/pool/pool.dart';
 import 'package:e1547/post/post.dart';
 import 'package:e1547/query/query.dart';
+import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
@@ -45,11 +46,12 @@ class FollowSeenConnector extends StatelessWidget {
     final query = client.posts.usePage(query: controller.value.toQuery());
 
     return QueryOnceConnector<
-      InfiniteQueryStatus<List<int>, int>,
+      InfiniteQueryStatus<List<int>, Object>,
       FollowSeenRequest
     >(
       query: query,
       getRequest: (context, state) {
+        if (state is! InfiniteQuerySuccess) return null;
         final data = state.data;
         if (data == null || data.pages.isEmpty) return null;
         final params = controller.value;
@@ -130,12 +132,15 @@ class _FollowNotificationConnectorState
         NotificationHandler.of(context).notifications;
     if (previousFollows != null) {
       final BaseCacheManager cache = context.read<BaseCacheManager>();
+      final bool hideContent =
+          context.read<Settings?>()?.hideNotificationContent.value ?? false;
       await updateFollowNotifications(
         identity: identity,
         previous: previousFollows!,
         updated: follows,
         notifications: await notifications,
         cache: cache,
+        hideContent: hideContent,
       );
     }
   }

@@ -28,4 +28,23 @@ class TopicClient {
             .map<Topic>((e) => E621Topic.fromJson(e))
             .toList(),
       );
+
+  /// Creates a new forum topic (`POST /forum_topics.json`, OpenAPI `forum_topics#create`).
+  Future<Topic> create({
+    required String title,
+    required String body,
+    required int categoryId,
+    CancelToken? cancelToken,
+  }) => dio
+      .post(
+        '/forum_topics.json',
+        data: {
+          'forum_topic[title]': title,
+          'forum_topic[category_id]': categoryId,
+          'forum_topic[original_post_attributes][body]': body,
+        },
+        options: Options(contentType: Headers.formUrlEncodedContentType),
+        cancelToken: cancelToken,
+      )
+      .then((response) => E621Topic.fromJson(response.data));
 }

@@ -5,34 +5,45 @@ import 'package:e1547/app/data/storage.dart';
 import 'package:notified_preferences/notified_preferences.dart';
 
 /// Name of the table that carries the app preferences inside an exported
-/// database backup. It only exists in exported copies; the live database
-/// keeps preferences in SharedPreferences.
+/// database backup.
 const String kPreferencesBackupTable = 'app_settings';
 
 /// Marker row written into [kPreferencesBackupTable] when the user chose to
-/// exclude translation service settings from an export. On import it makes
-/// the importer remove all stored translation settings, which falls back to
-/// their defaults.
+/// exclude translation service settings from an export.
 const String kTranslationDefaultsMarker = '__translationDefaults__';
 
 const String _createTableStatement =
     'CREATE TABLE IF NOT EXISTS $kPreferencesBackupTable '
     '(key TEXT PRIMARY KEY, value TEXT NOT NULL)';
 
-/// Writes every stored app preference into [db] (a temporary copy of the
-/// app database opened for export), replacing any previous backup rows.
+/// Transient lockout keys that never belong in any backup.
+const Set<String> _neverBackupKeys = {'appPinFailures', 'appPinLockedUntil'};
+
+/// Secret-bearing keys stripped from unencrypted database exports.
+const Set<String> _sensitivePreferenceKeys = {
+  'appPin',
+  'biometricAuth',
+  'translateApiKey',
+  'translateAzureKey',
+};
+
+/// Writes stored app preferences into [db] (a temporary export copy).
 ///
-/// When [includeTranslationSettings] is false, all `translate*` keys are
-/// omitted and [kTranslationDefaultsMarker] is written instead, so an
-/// import resets the translation service to its defaults.
+/// When [includeSensitiveKeys] is false (unencrypted export), lock PIN hashes
+/// and translation API keys are omitted so plain backups never leak secrets.
 Future<void> writePreferencesBackup(
   AppDatabase db, {
   required bool includeTranslationSettings,
+  bool includeSensitiveKeys = false,
 }) async {
   await db.customStatement(_createTableStatement);
   await db.customStatement('DELETE FROM $kPreferencesBackupTable');
   final prefs = await SharedPreferences.getInstance();
   for (final key in prefs.getKeys()) {
+    if (_neverBackupKeys.contains(key)) continue;
+    if (!includeSensitiveKeys && _sensitivePreferenceKeys.contains(key)) {
+      continue;
+    }
     if (!includeTranslationSettings && _isTranslationSetting(key)) continue;
     await db.customInsert(
       'INSERT OR REPLACE INTO $kPreferencesBackupTable (key, value) '
@@ -55,8 +66,7 @@ Future<void> writePreferencesBackup(
   }
 }
 
-/// Reads the preferences backup from [db]. Returns null when the database
-/// carries no backup table (pre-feature exports).
+/// Reads the preferences backup from [db]. Returns null when absent.
 Future<Map<String, String>?> readPreferencesBackup(AppDatabase db) async {
   final tables = await db
       .customSelect(
@@ -73,18 +83,15 @@ Future<Map<String, String>?> readPreferencesBackup(AppDatabase db) async {
   };
 }
 
-/// Applies a preferences backup (read by [readPreferencesBackup]) to the
-/// stored preferences. The caller must restart the app afterwards for the
-/// changes to take effect.
+/// Applies a preferences backup to SharedPreferences.
 Future<void> applyPreferencesBackup(Map<String, String> backup) async {
   final prefs = await SharedPreferences.getInstance();
   for (final entry in backup.entries) {
     if (entry.key == kTranslationDefaultsMarker) continue;
+    if (_neverBackupKeys.contains(entry.key)) continue;
     await _applyPreference(prefs, entry.key, entry.value);
   }
   if (backup.containsKey(kTranslationDefaultsMarker)) {
-    // The backup was exported without translation settings: clear the
-    // stored ones so they fall back to their defaults.
     final translationKeys = prefs
         .getKeys()
         .where(_isTranslationSetting)
@@ -97,8 +104,6 @@ Future<void> applyPreferencesBackup(Map<String, String> backup) async {
 
 bool _isTranslationSetting(String key) => key.startsWith('translate');
 
-/// Serializes one preference value into a typed JSON wrapper so import can
-/// call the matching SharedPreferences setter.
 String _encodePreference(Object? value) {
   return jsonEncode({
     'type': value is List ? 'StringList' : value.runtimeType.toString(),
@@ -116,8 +121,6 @@ Future<void> _applyPreference(
     if (decoded is! Map) return;
     final type = decoded['type'];
     final value = decoded['value'];
-    // Type guards instead of casts: rows with mismatched types (e.g. from a
-    // different app version) are skipped, the rest still applies.
     switch (type) {
       case 'String':
         if (value is String) await prefs.setString(key, value);

@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 extension PostTagging on PostSummary {
+  bool get isDisplayable => !isDeleted && file != null && ext != 'swf';
+
   bool hasTag(String tag) {
     if (tag.trim().isEmpty) return false;
 

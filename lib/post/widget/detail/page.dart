@@ -112,6 +112,7 @@ class _PostDetailState extends State<PostDetail> {
         ArtistDisplay(post: post),
         DeletionDisplay(post: post),
         LikeDisplay(post: post),
+        PostNoteDisplay(post: post),
         DescriptionDisplay(post: post),
       ],
     ),

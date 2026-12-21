@@ -26,6 +26,23 @@ QueryConfig<InfiniteQueryData<List<int>, int>> pagedIdConfig() =>
       storageDeserializer: pagedIdsFromJson,
     );
 
+/// Like [pagedIdsFromJson], for queries whose page arguments may be either an
+/// [int] page number or a [String] server cursor (`b<id>`).
+InfiniteQueryData<List<int>, Object> pagedObjectIdsFromJson(dynamic json) =>
+    InfiniteQueryData<List<int>, Object>.fromJson(
+      json,
+      pagesConverter: (pages) =>
+          pages.map((page) => (page as List).cast<int>()).toList(),
+      argsConverter: (args) => args.cast<Object>(),
+    );
+
+QueryConfig<InfiniteQueryData<List<int>, Object>> pagedObjectIdConfig() =>
+    const QueryConfig(
+      storeQuery: true,
+      storageDuration: queryStorageDuration,
+      storageDeserializer: pagedObjectIdsFromJson,
+    );
+
 /// Cache normalisation intermediary
 class QueryBridge<T, K> {
   QueryBridge({

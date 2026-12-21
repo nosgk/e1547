@@ -15,7 +15,8 @@ class FollowsTimelinePage extends StatelessWidget {
     final client = context.watch<Client>();
     return RouterDrawerEntry<FollowsTimelinePage>(
       child: FilterControllerProvider(
-        create: (_) => PostFilter(client),
+        create: (context) =>
+            PostFilter(client, null, context.read<Settings?>()),
         keys: (_) => [client],
         child: QueryBuilder(
           query: client.follows.useTimelineTags(),
@@ -79,21 +80,37 @@ class FollowTimelinePostList extends StatelessWidget {
       getItem: (id) => client.posts.useGet(id: id, vendored: true),
       builder: (context, state) => QueryFilter(
         state: state,
-        builder: (context, state) => PullToRefresh(
-          onRefresh: query.invalidate,
-          child: CustomScrollView(
-            primary: true,
-            slivers: [
-              SliverPadding(
-                padding: defaultActionListPadding,
-                sliver: PostTimelineSliver(
-                  state: state.paging,
-                  fetchNextPage: query.getNextPage,
+        builder: (context, state) {
+          final scrollController = PrimaryScrollController.of(context);
+          return PullToRefresh(
+            onRefresh: query.invalidate,
+            child: CustomScrollView(
+              primary: true,
+              slivers: [
+                SliverPadding(
+                  padding: defaultListPadding,
+                  sliver: PostTimelineSliver(
+                    state: state.paging,
+                    fetchNextPage: query.getNextPage,
+                    onRetryFirstPage: query.invalidate,
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ),
+                SliverPadding(
+                  padding: defaultListPadding.copyWith(
+                    bottom: defaultActionListPadding.bottom,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: PostListFooter(
+                      state: state,
+                      query: query,
+                      scrollController: scrollController,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

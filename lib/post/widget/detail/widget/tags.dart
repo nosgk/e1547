@@ -3,6 +3,7 @@ import 'package:e1547/client/client.dart';
 import 'package:e1547/follow/follow.dart';
 import 'package:e1547/post/post.dart';
 import 'package:e1547/query/query.dart';
+import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:e1547/tag/tag.dart';
 import 'package:e1547/traits/traits.dart';
@@ -16,15 +17,19 @@ class TagDisplay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Client client = context.watch<Client>();
+    final Settings? settings = context.watch<Settings?>();
     return QueryBuilder(
       query: client.follows.useAll(),
       builder: (context, follows) => ValueListenableBuilder<Traits>(
         valueListenable: client.traits,
-        builder: (context, traits, child) => buildTags(
-          context,
-          follows: follows.data ?? const [],
-          denylist: traits.denylist,
-        ),
+        builder: (context, traits, child) {
+          final bool denylistOn = settings?.denylistEnabled.value ?? true;
+          return buildTags(
+            context,
+            follows: follows.data ?? const [],
+            denylist: denylistOn ? traits.denylist : const [],
+          );
+        },
       ),
     );
   }

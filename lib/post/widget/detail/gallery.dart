@@ -97,50 +97,54 @@ class _PostDetailGalleryState extends State<PostDetailGallery>
           create: () => PageController(initialPage: index),
           builder: (context, pageController) => GalleryButtons(
             controller: pageController,
-            child: PagedPageView(
-              pageController: pageController,
-              state: state.paging,
-              // A covered gallery route still receives filter notifications
-              // and rebuilds; its keepalive page children then enter the
-              // semantics walk without geometry and crash the framework
-              // (see docs/upstream-merge-2026-11.md R1). Dropping keepalive
-              // lets the pager dispose covered pages instead. Page state is
-              // cheap to rebuild here: posts come from the query cache.
-              addAutomaticKeepAlives: false,
-              fetchNextPage: query.getNextPage,
-              builderDelegate: defaultPagedChildBuilderDelegate<Post>(
-                onRetry: query.getNextPage,
-                pageBuilder: (context, child) => Scaffold(
-                  appBar: const TransparentAppBar(child: DefaultAppBar()),
-                  body: child,
-                ),
-                onEmpty: Text('No posts'.tr),
-                onError: Text('Failed to load posts'.tr),
-                itemBuilder: (context, item, index) => SubScrollController(
-                  builder: (context, scrollController) =>
-                      PrimaryScrollController(
-                        controller: scrollController,
-                        child: PostDetail(
-                          post: item,
-                          onTapImage: () =>
-                              _pushFullscreen(context, item, pageController),
+            child: SystemGestureScroll(
+              claimEdges: true,
+              child: PagedPageView(
+                pageController: pageController,
+                state: state.paging,
+                // A covered gallery route still receives filter notifications
+                // and rebuilds; its keepalive page children then enter the
+                // semantics walk without geometry and crash the framework
+                // (see docs/upstream-merge-2026-11.md R1). Dropping keepalive
+                // lets the pager dispose covered pages instead. Page state is
+                // cheap to rebuild here: posts come from the query cache.
+                addAutomaticKeepAlives: false,
+                fetchNextPage: query.getNextPage,
+                builderDelegate: defaultPagedChildBuilderDelegate<Post>(
+                  onRetry: query.getNextPage,
+                  onRetryFirstPage: query.invalidate,
+                  pageBuilder: (context, child) => Scaffold(
+                    appBar: const TransparentAppBar(child: DefaultAppBar()),
+                    body: child,
+                  ),
+                  onEmpty: Text('No posts'.tr),
+                  onError: Text('Failed to load posts'.tr),
+                  itemBuilder: (context, item, index) => SubScrollController(
+                    builder: (context, scrollController) =>
+                        PrimaryScrollController(
+                          controller: scrollController,
+                          child: PostDetail(
+                            post: item,
+                            onTapImage: () =>
+                                _pushFullscreen(context, item, pageController),
+                          ),
                         ),
-                      ),
+                  ),
                 ),
+                onPageChanged: (index) {
+                  final items = state.paging.items;
+                  if (items != null && index < items.length) {
+                    postId = items[index].id;
+                  }
+                  widget.onPageChanged?.call(index);
+                  preloadPostImages(
+                    context: context,
+                    index: index,
+                    posts: items ?? [],
+                    size: PostImageSize.sample,
+                  );
+                },
               ),
-              onPageChanged: (index) {
-                final items = state.paging.items;
-                if (items != null && index < items.length) {
-                  postId = items[index].id;
-                }
-                widget.onPageChanged?.call(index);
-                preloadPostImages(
-                  context: context,
-                  index: index,
-                  posts: items ?? [],
-                  size: PostImageSize.sample,
-                );
-              },
             ),
           ),
         );

@@ -26,15 +26,29 @@ class PostsPageFab extends StatelessWidget {
     );
   }
 
-  /// A pasted e621/e926 URL jumps straight to that page instead of becoming
-  /// a tag search. Other text is left for the caller.
+  /// A pasted e621/e926 URL or direct post ID (`#123`, `post:123`, `post #123`,
+  /// or a bare 5+ digit number) jumps straight to that page instead of
+  /// becoming a tag search.
   bool _openIfLink(BuildContext context, String value) {
     final String trimmed = value.trim();
+    if (trimmed.isEmpty) return false;
+    final RegExpMatch? idMatch = RegExp(
+      r'^(?:(?:#|post\s*[:#]\s*)(\d+)|(\d{5,}))$',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
+    if (idMatch != null) {
+      final int? postId = int.tryParse(idMatch.group(1) ?? idMatch.group(2)!);
+      if (postId != null && postId > 0) {
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (context) => PostLoadingPage(postId)),
+        );
+        return true;
+      }
+    }
     if (!trimmed.contains('://') && !trimmed.startsWith('/')) return false;
     final Uri? uri = Uri.tryParse(trimmed);
     if (uri == null) return false;
-    final bool site =
-        uri.host.isEmpty || uri.host == 'e621.net' || uri.host == 'e926.net';
+    final bool site = uri.host.isEmpty || isSiteHost(uri.host);
     if (!site) return false;
     return const E621LinkParser().open(context, trimmed);
   }

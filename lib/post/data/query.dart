@@ -6,7 +6,19 @@ import 'package:e1547/query/query.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:e1547/tag/tag.dart';
 
+/// The highest page number e621 serves, past which it rejects requests.
+const int maxSitePage = 750;
+
+/// Orders that preserve descending ID order so `page=b<id>` cursor pagination
+/// works without duplicating or skipping posts.
+const Set<String?> cursorOrders = {null, 'new', 'id', 'id_desc'};
+
+/// Whether posts for [query] are served newest-first, enabling cursor paging.
+bool servesNewestFirst(QueryMap? query) =>
+    cursorOrders.contains(TagMap(query?['tags'])['order']);
+
 final Expando<QueryLoader<int, Post>> _postLoaders = Expando();
+final Expando<Map<String, Set<int>>> _byTagsSeen = Expando();
 
 extension PostQuerying on PostClient {
   static const queryDomain = 'posts';
@@ -43,16 +55,16 @@ extension PostQuerying on PostClient {
     },
   );
 
-  InfiniteQuery<List<int>, int> usePageOfIds({required List<int> ids}) =>
-      InfiniteQuery<List<int>, int>(
+  InfiniteQuery<List<int>, Object> usePageOfIds({required List<int> ids}) =>
+      InfiniteQuery<List<int>, Object>(
         cache: queryCache,
         key: [...queryKey, 'page_of_ids', ids.join(',')],
         getNextArg: (state) => state == null || state.args.isEmpty ? 1 : null,
-        config: pagedIdConfig(),
+        config: pagedObjectIdConfig(),
         queryFn: (_) => byIds(ids: ids).then(postCache.savePage),
       );
 
-  InfiniteQuery<List<int>, int> usePage({required QueryMap? query}) {
+  InfiniteQuery<List<int>, Object> usePage({required QueryMap? query}) {
     final normalized = _normalize(query);
     final tags = TagMap(normalized?['tags']);
     final order = tags['order'];
@@ -100,31 +112,31 @@ extension PostQuerying on PostClient {
     return query;
   }
 
-  InfiniteQuery<List<int>, int> _usePage({required QueryMap? query}) =>
-      InfiniteQuery<List<int>, int>(
-        cache: queryCache,
-        key: [...queryKey, query],
-        getNextArg: (state) => state.nextPage,
-        config: pagedIdConfig(),
-        queryFn: (page) =>
-            this.page(page: page, query: query).then(postCache.savePage),
-      );
-
-  InfiniteQuery<List<int>, int> useRecommended({QueryMap? query}) {
-    // Keep one seed snapshot per query so later pages share the same recall
-    // clause instead of reshuffling under the paginator.
-    List<RecommendationSeed>? collected;
-    return InfiniteQuery<List<int>, int>(
+  InfiniteQuery<List<int>, Object> _usePage({required QueryMap? query}) {
+    final bool cursor = servesNewestFirst(query);
+    return InfiniteQuery<List<int>, Object>(
       cache: queryCache,
-      key: [...queryKey, 'recommended', query],
-      getNextArg: (state) {
-        final int? next = state.nextPage;
-        if (next == null || next > PostSearchUrlCodec.maxNumberedPage) {
-          return null;
-        }
-        return next;
-      },
-      config: pagedIdConfig(),
+      key: [...queryKey, query],
+      getNextArg: (state) => cursor
+          ? state.nextCursorPage()
+          : state.nextPageArg(maxPage: maxSitePage),
+      config: pagedObjectIdConfig(),
+      queryFn: (page) =>
+          this.page(page: page, query: query).then(postCache.savePage),
+    );
+  }
+
+  InfiniteQuery<List<int>, Object> useRecommended({QueryMap? query}) {
+    List<RecommendationSeed>? collected;
+    Set<int>? collectedViewed;
+    final RecommendationMode mode =
+        recommendationMode?.call() ?? RecommendationMode.balanced;
+    final bool filterSeen = recommendationFilterSeen?.call() ?? true;
+    return InfiniteQuery<List<int>, Object>(
+      cache: queryCache,
+      key: [...queryKey, 'recommended', query, mode.name, filterSeen],
+      getNextArg: (state) => state.nextPageArg(maxPage: maxSitePage),
+      config: pagedObjectIdConfig(),
       queryFn: (page) async {
         final TagMap baseTags = TagMap(query?['tags']);
         baseTags.remove('order');
@@ -141,20 +153,30 @@ extension PostQuerying on PostClient {
           return fallbackToRank();
         }
 
-        final List<String> denylist = traits.value.denylist;
+        final bool denylistOn = denylistEnabled?.call() ?? true;
+        final List<String> denylist = denylistOn
+            ? traits.value.denylist
+            : const [];
         final List<RecommendationSeed> seeds = collected ??=
             await recommendationSeeds?.call() ?? const [];
+        final Set<int> extraSeen = filterSeen
+            ? (collectedViewed ??=
+                  await recommendationViewedIds?.call() ?? const {})
+            : const {};
         final LocalTagProfile profile = LocalRecommendationEngine.buildProfile(
           seeds,
           denylist: denylist,
+          extraSeenPostIds: extraSeen,
         );
         if (profile.isColdStart) {
           return fallbackToRank();
         }
 
-        // Reserve slots for user filters and stay within e621's 40-tag cap.
         final int budget = max(1, min(12, 38 - baseTags.length));
-        final List<String> seedTags = profile.topSeedTags(limit: budget);
+        final List<String> seedTags = profile.topSeedTags(
+          limit: budget,
+          maxArtistTags: mode.maxArtistSeedTags,
+        );
         final String orClause = seedTags.map((t) => '~$t').join(' ');
         final String baseStr = baseTags.toString();
         final String combined = [
@@ -162,42 +184,70 @@ extension PostQuerying on PostClient {
           if (orClause.isNotEmpty) orClause,
         ].join(' ');
 
-        final List<Post> candidates = await this.page(
-          page: page,
-          query: {...?query, 'tags': combined},
-        );
-        List<Post> ranked = LocalRecommendationEngine.rankCandidates(
-          candidates,
+        final TagMap discoveryTags = TagMap.from(baseTags)
+          ..['order'] = PostOrder.rank.value;
+        final (
+          List<Post> personalCandidates,
+          List<Post> discoveryCandidates,
+        ) = await (
+          this.page(page: page, query: {...?query, 'tags': combined}),
+          this
+              .page(
+                page: page,
+                limit: mode.discoveryLimit,
+                query: {...?query, 'tags': discoveryTags.toString()},
+              )
+              .catchError((Object _) => const <Post>[]),
+        ).wait;
+
+        List<Post> rankedPersonal = LocalRecommendationEngine.rankCandidates(
+          personalCandidates,
           profile: profile,
           denylist: denylist,
+          excludeSeen: filterSeen,
+          mode: mode,
         );
-        if (ranked.isEmpty && candidates.isNotEmpty) {
-          ranked = LocalRecommendationEngine.rankCandidates(
-            candidates,
+        if (rankedPersonal.isEmpty && personalCandidates.isNotEmpty) {
+          rankedPersonal = LocalRecommendationEngine.rankCandidates(
+            personalCandidates,
             profile: profile,
             denylist: denylist,
             excludeSeen: false,
+            mode: mode,
           );
         }
-        return postCache.savePage(ranked);
+        final List<Post> filteredDiscovery = [
+          for (final p in discoveryCandidates)
+            if (p.isDisplayable &&
+                (denylist.isEmpty || p.getDeniers(denylist).isEmpty) &&
+                (!filterSeen || !profile.seenPostIds.contains(p.id)))
+              p,
+        ];
+        final List<Post> blended = LocalRecommendationEngine.blendPools(
+          personal: rankedPersonal,
+          discovery: filteredDiscovery,
+          mode: mode,
+        );
+        return postCache.savePage(blended);
       },
     );
   }
 
-  InfiniteQuery<List<int>, int> useFavorites() => InfiniteQuery<List<int>, int>(
-    cache: queryCache,
-    key: [...queryKey, 'favorites'],
-    getNextArg: (state) => state.nextPage,
-    config: pagedIdConfig(),
-    queryFn: (page) => favorites(page: page).then(postCache.savePage),
-  );
+  InfiniteQuery<List<int>, Object> useFavorites() =>
+      InfiniteQuery<List<int>, Object>(
+        cache: queryCache,
+        key: [...queryKey, 'favorites'],
+        getNextArg: (state) => state.nextPageArg(maxPage: maxSitePage),
+        config: pagedObjectIdConfig(),
+        queryFn: (page) => favorites(page: page).then(postCache.savePage),
+      );
 
-  InfiniteQuery<List<int>, int> useByPool({required int id}) =>
-      InfiniteQuery<List<int>, int>(
+  InfiniteQuery<List<int>, Object> useByPool({required int id}) =>
+      InfiniteQuery<List<int>, Object>(
         cache: queryCache,
         key: [...queryKey, 'by_pool', id],
-        getNextArg: (state) => state.nextPage,
-        config: pagedIdConfig(),
+        getNextArg: (state) => state.nextPageArg(),
+        config: pagedObjectIdConfig(),
         queryFn: (page) async {
           final poolQuery = pools.useGet(id: id);
           await poolQuery.fetch();
@@ -205,7 +255,8 @@ extension PostQuerying on PostClient {
           if (pool == null) return const [];
           final perPage = traits.value.perPage ?? 75;
           final ids = pool.postIds;
-          final lower = (page - 1) * perPage;
+          final int pageNum = page is int ? page : 1;
+          final lower = (pageNum - 1) * perPage;
           if (lower >= ids.length) return const [];
           final slice = ids.sublist(lower, min(lower + perPage, ids.length));
           final fetched = await byIds(ids: slice);
@@ -213,11 +264,11 @@ extension PostQuerying on PostClient {
         },
       );
 
-  InfiniteQuery<List<int>, int> useByParent({required int id}) {
+  InfiniteQuery<List<int>, Object> useByParent({required int id}) {
     final QueryMap query = {'tags': 'parent:$id order:id'};
     final List<int> children =
         postCache.get(id)?.relationships.children ?? const [];
-    return InfiniteQuery<List<int>, int>(
+    return InfiniteQuery<List<int>, Object>(
       cache: queryCache,
       key: [...queryKey, query],
       getNextArg: (state) {
@@ -225,24 +276,50 @@ extension PostQuerying on PostClient {
         if (children.isNotEmpty && children.length <= maxPageLimit) {
           return null;
         }
-        return state.nextPage;
+        return state.nextPageArg();
       },
-      config: pagedIdConfig(),
+      config: pagedObjectIdConfig(),
       queryFn: (page) => this
           .page(page: page, limit: maxPageLimit, query: query)
           .then(postCache.savePage),
     );
   }
 
-  InfiniteQuery<List<int>, int> useByTags({required List<String> tags}) =>
-      InfiniteQuery<List<int>, int>(
-        cache: queryCache,
-        key: [...queryKey, 'by_tags', tags],
-        getNextArg: (state) => state.nextPage,
-        config: pagedIdConfig(),
-        queryFn: (page) =>
-            byTags(tags: tags, page: page).then(postCache.savePage),
-      );
+  InfiniteQuery<List<int>, Object> useByTags({required List<String> tags}) {
+    final int chunks = tags.isEmpty ? 1 : (tags.length / 40).ceil();
+    final String tagsKey = tags.join(' ');
+    return InfiniteQuery<List<int>, Object>(
+      cache: queryCache,
+      key: [...queryKey, 'by_tags', tags],
+      getNextArg: (state) => state.nextPageArg(maxPage: maxSitePage ~/ chunks),
+      config: pagedObjectIdConfig(),
+      queryFn: (page) async {
+        final int site = page is int ? page : 1;
+        final Map<String, Set<int>> seenMap = _byTagsSeen[this] ??= {};
+        if (site == 1) {
+          seenMap[tagsKey] = <int>{};
+        }
+        final Set<int> seen = seenMap[tagsKey] ??= <int>{};
+        final List<Post> fetched = [];
+        for (int chunk = 1; chunk <= chunks; chunk++) {
+          fetched.addAll(
+            await byTags(
+              tags: tags,
+              page: ((site - 1) * chunks) + chunk,
+              limit: maxPageLimit,
+            ),
+          );
+        }
+        postCache.savePage(fetched);
+        final List<int> sorted = fetched.map((e) => e.id).toList()
+          ..sort((a, b) => b.compareTo(a));
+        return [
+          for (final int id in sorted)
+            if (seen.add(id)) id,
+        ];
+      },
+    );
+  }
 
   Query<List<Post>> useByIds({required List<int> ids}) => Query(
     cache: queryCache,

@@ -123,6 +123,82 @@ class IdentityRepository extends DatabaseAccessor<GeneratedDatabase>
   Future<void> replace(Identity item) async => (update(
     identitiesTable,
   )..where((tbl) => tbl.id.equals(item.id))).write(item.toInsertable());
+
+  /// Strips credential headers and usernames from every identity row, merging
+  /// multiple accounts on the same host into one anonymous slot without losing
+  /// follows, histories, tasks, or traits.
+  Future<int> removeCredentials() async {
+    final rows = await select(identitiesTable).get();
+    final Map<String, int> slots = {
+      for (final row in rows)
+        if (row.username == null) normalizeHostUrl(row.host): row.id,
+    };
+    var updated = 0;
+    for (final row in rows) {
+      final headers = row.headers;
+      final sanitized = headers == null
+          ? null
+          : (Map.of(headers)
+              ..removeWhere((name, _) => !isExportableHeader(name)));
+      final bool needsHeaderRewrite =
+          headers != null &&
+          sanitized != null &&
+          sanitized.length != headers.length;
+      if (!needsHeaderRewrite && row.username == null) continue;
+      final String host = normalizeHostUrl(row.host);
+      final int? slot = slots[host];
+      if (row.username != null && slot != null && slot != row.id) {
+        await _moveIdentityData(row.id, slot);
+        await (delete(
+          identitiesTable,
+        )..where((tbl) => tbl.id.equals(row.id))).go();
+      } else {
+        await (update(
+          identitiesTable,
+        )..where((tbl) => tbl.id.equals(row.id))).write(
+          IdentityCompanion(
+            headers: needsHeaderRewrite
+                ? Value(
+                    sanitized.isEmpty ? const <String, String>{} : sanitized,
+                  )
+                : const Value.absent(),
+            username: row.username != null
+                ? const Value(null)
+                : const Value.absent(),
+          ),
+        );
+        if (row.username != null) slots[host] = row.id;
+      }
+      updated++;
+    }
+    return updated;
+  }
+
+  Future<void> _moveIdentityData(int from, int to) async {
+    for (final (table, column) in const [
+      ('follows_identities_table', 'follow'),
+      ('histories_identities_table', 'history'),
+      ('tasks_identities_table', 'task'),
+    ]) {
+      await customStatement(
+        'INSERT OR IGNORE INTO $table (identity, $column) '
+        'SELECT ?, $column FROM $table WHERE identity = ?',
+        [to, from],
+      );
+      await customStatement('DELETE FROM $table WHERE identity = ?', [from]);
+    }
+    await customStatement(
+      'UPDATE traits_table SET id = ? WHERE id = ? '
+      'AND NOT EXISTS (SELECT 1 FROM traits_table WHERE id = ?)',
+      [to, from, to],
+    );
+    await customStatement('DELETE FROM traits_table WHERE id = ?', [from]);
+  }
+
+  /// Returns the normalized hosts of all stored identities.
+  Future<Set<String>> hosts() async => (await select(
+    identitiesTable,
+  ).get()).map((row) => normalizeHostUrl(row.host)).toSet();
 }
 
 extension IdentityRequestCompanion on IdentityRequest {

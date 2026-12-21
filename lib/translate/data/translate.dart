@@ -139,12 +139,17 @@ class TranslationConfig {
     this.userPrompt = kDefaultTranslationUserPrompt,
     this.azureApiKey = '',
     this.singleRequest = false,
+    this.hasCustomProfile = false,
     TranslationRequestProfile? profile,
   }) : profile = profile ?? defaultRequestProfile(provider);
 
   /// Sends the text in a single request without splitting. Used by tag
   /// translation, which translates one tag per request.
   final bool singleRequest;
+
+  /// Whether [profile] comes from a user override rather than the built-in
+  /// preset (allows built-in keyless Edge auth unless overridden).
+  final bool hasCustomProfile;
 
   final TranslationProvider provider;
 
@@ -194,10 +199,47 @@ bool translationLooksChinese(String text) {
   return otherScripts == 0 && total > 0 && han / total > 0.25;
 }
 
+/// Failure category for retry and circuit-breaker decisions.
+enum TranslationFailureKind {
+  network,
+  auth,
+  quota,
+  structure,
+  cancelled,
+  unknown;
+
+  bool get isRetryable =>
+      this == TranslationFailureKind.network ||
+      this == TranslationFailureKind.unknown;
+}
+
+/// Maps an app language code onto Microsoft Edge Translator's code.
+String edgeEngineLanguage(String language) => switch (language) {
+  'zh' || 'zh-CN' || 'zh_CN' || 'zh-Hans' => 'zh-Hans',
+  'zh-TW' || 'zh_TW' || 'zh_Hant' || 'zh-Hant' => 'zh-Hant',
+  _ => language.replaceAll('_', '-'),
+};
+
+/// Returns whether [raw] uses unencrypted `http://` to a non-loopback host.
+bool isCleartextHttpUrl(String raw) {
+  final String trimmed = raw.trim();
+  if (trimmed.isEmpty) return false;
+  final Uri? uri = Uri.tryParse(trimmed);
+  if (uri == null || uri.scheme.toLowerCase() != 'http') return false;
+  final String host = uri.host.toLowerCase();
+  if (host.isEmpty) return false;
+  return host != 'localhost' && host != '127.0.0.1' && host != '::1';
+}
+
 /// Error with a user-presentable message, optionally carrying the HTTP
-/// status code and a short server response excerpt for diagnostics.
+/// status code, failure category, and a short server response excerpt.
 class TranslationException implements Exception {
-  const TranslationException(this.message, {this.code, this.detail});
+  const TranslationException(
+    this.message, {
+    this.code,
+    this.detail,
+    this.kind = TranslationFailureKind.unknown,
+  });
 
   final String message;
 
@@ -206,6 +248,9 @@ class TranslationException implements Exception {
 
   /// Short excerpt of the server error body, when available.
   final String? detail;
+
+  /// Structured failure kind driving retry and circuit-breaker behavior.
+  final TranslationFailureKind kind;
 
   @override
   String toString() => message;

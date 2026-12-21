@@ -18,7 +18,7 @@ void main() {
 
   Future<void> show(
     WidgetTester tester,
-    PagingState<int, Post> state, {
+    PagingState<Object, Post> state, {
     GridQuilt? stagger,
   }) => tester.pumpWidget(
     env.app(
@@ -36,7 +36,7 @@ void main() {
   displayTest('a grid loading its first page shows ghost tiles', (
     tester,
   ) async {
-    await show(tester, PagingState<int, Post>(isLoading: true));
+    await show(tester, PagingState<Object, Post>(isLoading: true));
 
     expect(skeletons(find.byType(PostImageTile)), findsWidgets);
   });
@@ -44,7 +44,7 @@ void main() {
   displayTest('a loaded grid shows its posts and no ghosts', (tester) async {
     await show(
       tester,
-      PagingState<int, Post>(
+      PagingState<Object, Post>(
         pages: [
           [samplePost(id: 7)],
         ],
@@ -61,7 +61,7 @@ void main() {
       'as it is tall', (tester) async {
     await show(
       tester,
-      PagingState<int, Post>(
+      PagingState<Object, Post>(
         pages: [
           [
             samplePost(id: 2, width: 10, height: 1000),

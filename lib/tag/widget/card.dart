@@ -32,7 +32,7 @@ class TagCard extends StatelessWidget {
       onLongPress: () => showTagSearchPrompt(context: context, tag: tag),
       onSecondaryTap: () => showTagSearchPrompt(context: context, tag: tag),
       icon: icon,
-      child: TranslatedTagText(tag: tag),
+      child: TranslatedTagText(tag: tag, category: category),
     );
   }
 }
@@ -76,7 +76,7 @@ class TagCounterCard extends StatelessWidget {
           ),
         ],
       ),
-      child: TranslatedTagText(tag: tag),
+      child: TranslatedTagText(tag: tag, category: category),
     );
   }
 }
@@ -121,9 +121,10 @@ class DenyListTagCard extends StatelessWidget {
 /// failures show the error message below the name and tapping it retries;
 /// success shows the translation below the original text.
 class TranslatedTagText extends StatelessWidget {
-  const TranslatedTagText({super.key, required this.tag});
+  const TranslatedTagText({super.key, required this.tag, this.category});
 
   final String tag;
+  final String? category;
 
   @override
   Widget build(BuildContext context) {
@@ -162,6 +163,12 @@ class TranslatedTagText extends StatelessWidget {
         // switching it off always hides (and stops) the page's tag
         // translations. Skeleton placeholder pages carry random ghost tags;
         // translating them would fire requests for noise.
+        // Skip online machine translation for artist handles (proper names),
+        // while still allowing curated offline dictionary entries above.
+        if (category != null &&
+            TagCategory.byName(category!) == TagCategory.artist) {
+          return _plain(context);
+        }
         final active =
             settings.translateEnabled.value &&
             (scope?.value ?? settings.translateTagsAuto.value);

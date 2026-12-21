@@ -1,5 +1,6 @@
 import 'package:e1547/client/client.dart';
 import 'package:e1547/post/post.dart';
+import 'package:e1547/settings/settings.dart';
 import 'package:e1547/shared/shared.dart';
 import 'package:e1547/task/task.dart';
 import 'package:flutter/material.dart';
@@ -9,14 +10,68 @@ const String _sourcePick = 'source';
 /// Enqueues download tasks for [items]. The floating task bubble surfaces
 /// progress; this call returns as soon as the tasks are persisted.
 ///
-/// When the batch contains a video with multiple qualities, asks once which
-/// resolution to download; dismissing the dialog cancels the batch.
+/// Checks for already-downloaded posts when [Settings.askOnDuplicateDownload]
+/// is enabled, and when the batch contains a video with multiple qualities,
+/// asks once which resolution to download.
 Future<void> postDownloadingNotification(
   BuildContext context,
   Set<Post> items,
 ) async {
   if (items.isEmpty) return;
   final TasksController controller = context.read<TasksController>();
+  final Settings? settings = context.read<Settings?>();
+  if (settings?.askOnDuplicateDownload.value ?? false) {
+    final Set<int> alreadyDownloaded = await controller.repository
+        .findDownloadedPostIds(items.map((p) => p.id));
+    if (!context.mounted) return;
+    if (alreadyDownloaded.isNotEmpty) {
+      bool dontAskAgain = false;
+      final bool? proceed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setState) => AlertDialog(
+            title: Text('Already downloaded'.tr),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  alreadyDownloaded.length == 1
+                      ? '1 selected post was already downloaded. Download again?'
+                            .tr
+                      : '{count} selected posts were already downloaded. Download again?'
+                            .trArgs({'count': alreadyDownloaded.length}),
+                ),
+                const SizedBox(height: 12),
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text("Don't ask again".tr),
+                  value: dontAskAgain,
+                  onChanged: (v) => setState(() => dontAskAgain = v ?? false),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: Text('CANCEL'.tr),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: Text('Download'.tr),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (proceed != true || !context.mounted) return;
+      if (dontAskAgain) {
+        settings?.askOnDuplicateDownload.value = false;
+      }
+    }
+  }
   String? pickedKey;
   final Post? multiQualityVideo = items
       .where((post) => post.type == PostType.video && post.hasVideoQualities)

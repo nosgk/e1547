@@ -90,6 +90,32 @@ class FollowEditingTile extends StatelessWidget {
   }
 }
 
+class FollowHideNotificationContentTile extends StatelessWidget {
+  const FollowHideNotificationContentTile({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: context.watch<Settings>().hideNotificationContent,
+      builder: (context, hideContent, child) => SwitchListTile(
+        value: hideContent,
+        onChanged: (value) {
+          context.read<Settings>().hideNotificationContent.value = value;
+        },
+        secondary: Icon(
+          hideContent
+              ? Icons.notifications_off_outlined
+              : Icons.notifications_outlined,
+        ),
+        title: Text('Hide notification content'.tr),
+        subtitle: Text(
+          'Hide title, preview, and thumbnail in notifications'.tr,
+        ),
+      ),
+    );
+  }
+}
+
 class FollowForceSyncTile extends StatelessWidget {
   const FollowForceSyncTile({super.key});
 

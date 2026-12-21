@@ -56,7 +56,7 @@ class NotificationHandlerState extends State<NotificationHandler> {
   }
 
   Future<void> handle(NotificationResponse response) async {
-    if (!context.mounted) return;
+    if (!context.mounted || appLocked.value) return;
     String? payload = response.payload;
     if (payload == null) return;
     NotificationPayload? notification;

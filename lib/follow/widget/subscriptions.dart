@@ -62,6 +62,7 @@ class FollowsSubscriptionsPage extends StatelessWidget {
                         Divider(),
                         FollowFilterReadTile(),
                         FollowMarkReadTile(),
+                        FollowHideNotificationContentTile(),
                         Divider(),
                         FollowForceSyncTile(),
                       ],

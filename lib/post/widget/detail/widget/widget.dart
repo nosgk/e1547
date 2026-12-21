@@ -1,10 +1,12 @@
 export 'artist.dart';
 export 'blacklist.dart';
+export 'collections.dart';
 export 'comments.dart';
 export 'deletion.dart';
 export 'description.dart';
 export 'file.dart';
 export 'likes.dart';
+export 'note.dart';
 export 'pools.dart';
 export 'recommendations.dart';
 export 'relation.dart';

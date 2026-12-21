@@ -129,11 +129,42 @@ void main() {
         ),
       );
       final VideoPlayer player = env.videos.getVideo(post.file!);
-      (player.platform! as FakePlatformPlayer).fail();
+      player.markReadyForTest();
       await tester.pump();
       await tester.pump();
 
       expect(tester.getSize(find.byType(Video)), const Size(200, 200));
+    });
+
+    displayTest('a failed video shows a retry action within its aspect ratio', (
+      tester,
+    ) async {
+      final Post post = samplePost(
+        ext: 'webm',
+        file: 'video_fail.webm',
+        width: 0,
+        height: 0,
+      );
+
+      await tester.pumpWidget(
+        env.app(
+          Scaffold(
+            body: Center(
+              child: SizedBox(width: 200, child: PostVideoWidget(post: post)),
+            ),
+          ),
+        ),
+      );
+      final VideoPlayer player = env.videos.getVideo(post.file!);
+      (player.platform! as FakePlatformPlayer).fail();
+      await tester.pump();
+      await tester.pump();
+
+      expect(find.text('Retry'), findsOneWidget);
+      expect(
+        tester.getSize(find.byType(PostVideoWidget)),
+        const Size(200, 200),
+      );
     });
   });
 }

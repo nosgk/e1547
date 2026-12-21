@@ -17,7 +17,8 @@ class HomePage extends StatelessWidget {
     final client = context.watch<Client>();
     return RouterDrawerEntry<HomePage>(
       child: FilterControllerProvider(
-        create: (_) => PostFilter(client),
+        create: (context) =>
+            PostFilter(client, null, context.read<Settings?>()),
         keys: (_) => [client],
         child: ChangeNotifierProvider(
           create: (_) => PostParamsController(
@@ -71,6 +72,7 @@ class HomePage extends StatelessWidget {
                           const PostSearchTools(),
                           const PostPlayModes(),
                           const DrawerDenySwitch(),
+                          DrawerPageJumper(state: state, query: query),
                           DrawerTagCounter(
                             posts: state.data?.pages.expand((p) => p).toList(),
                             error: state.error,

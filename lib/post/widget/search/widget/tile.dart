@@ -127,19 +127,47 @@ class PostImageTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (post.ext == 'gif') {
-      return const ColoredBox(
-        color: Colors.black12,
-        child: Icon(Icons.gif, color: Colors.white),
-      );
-    }
-    if (post.type == PostType.video) {
-      return const ColoredBox(
-        color: Colors.black12,
-        child: Icon(Icons.play_arrow, color: Colors.white),
-      );
-    }
-    return const SizedBox.shrink();
+    final bool isUpvoted = (post.vote ?? 0) > 0;
+    final bool isFavorited = post.isFavorited;
+    final Widget? mediaMark = post.ext == 'gif'
+        ? const ColoredBox(
+            color: Colors.black45,
+            child: Icon(Icons.gif, color: Colors.white, size: 20),
+          )
+        : post.type == PostType.video
+        ? const ColoredBox(
+            color: Colors.black45,
+            child: Icon(Icons.play_arrow, color: Colors.white, size: 20),
+          )
+        : null;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PostNoteBadge(postId: post.id),
+        if (isUpvoted)
+          const ColoredBox(
+            color: Colors.black45,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 2),
+              child: Icon(
+                Icons.check,
+                color: Colors.deepOrangeAccent,
+                size: 18,
+              ),
+            ),
+          ),
+        if (isFavorited)
+          const ColoredBox(
+            color: Colors.black45,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 2),
+              child: Icon(Icons.favorite, color: Colors.pinkAccent, size: 18),
+            ),
+          ),
+        ?mediaMark,
+      ],
+    );
   }
 }
 

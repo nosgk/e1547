@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animations/animations.dart';
 import 'package:clock/clock.dart';
 import 'package:e1547/app/app.dart';
@@ -6,6 +8,15 @@ import 'package:e1547/shared/shared.dart';
 import 'package:flutter/material.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:local_auth_android/local_auth_android.dart';
+
+/// Dismisses open dialogs/sheets and snackbars when the lock engages.
+void dismissTransientPrompts(
+  GlobalKey<NavigatorState>? navigatorKey,
+  BuildContext context,
+) {
+  navigatorKey?.currentState?.popUntil((route) => route is! PopupRoute);
+  ScaffoldMessenger.maybeOf(context)?.clearSnackBars();
+}
 
 enum FingerprintOutcome {
   unlocked,
@@ -30,10 +41,10 @@ Future<FingerprintOutcome> askFingerprint({
   final String app = AppInfo.instance.appName;
   try {
     final bool unlocked = await LocalAuthentication().authenticate(
-      localizedReason: '$app is locked'.tr,
+      localizedReason: '{app} is locked'.trArgs({'app': app}),
       authMessages: [
         AndroidAuthMessages(
-          signInTitle: 'Unlock $app'.tr,
+          signInTitle: 'Unlock {app}'.trArgs({'app': app}),
           signInHint: '',
           cancelButton: cancel,
         ),
@@ -59,10 +70,12 @@ Future<FingerprintOutcome> askFingerprint({
 class LockScreen extends StatefulWidget {
   const LockScreen({
     super.key,
+    this.navigatorKey,
     required this.child,
     this.relockAfter = const Duration(hours: 1),
   });
 
+  final GlobalKey<NavigatorState>? navigatorKey;
   final Widget child;
   final Duration relockAfter;
 
@@ -81,12 +94,20 @@ class _LockScreenState extends State<LockScreen> {
   bool get enabled =>
       settings.appPin.value != null || settings.biometricAuth.value;
 
-  void lock() => setState(() {
-    locked = true;
-    _locks++;
-  });
+  void lock() {
+    VideoService.pauseAll();
+    dismissTransientPrompts(widget.navigatorKey, context);
+    appLocked.value = true;
+    setState(() {
+      locked = true;
+      _locks++;
+    });
+  }
 
-  void unlock() => setState(() => locked = false);
+  void unlock() {
+    appLocked.value = false;
+    setState(() => locked = false);
+  }
 
   void _relockIfAway() {
     final DateTime? hiddenAt = _hiddenAt;
@@ -98,6 +119,7 @@ class _LockScreenState extends State<LockScreen> {
   @override
   void initState() {
     super.initState();
+    appLocked.value = enabled;
     _lifecycle = AppLifecycleListener(
       onHide: () => _hiddenAt = clock.now(),
       onShow: _relockIfAway,
@@ -112,34 +134,47 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([settings.appPin, settings.biometricAuth]),
-    builder: (context, child) {
-      final bool shown = enabled && locked;
-      return Stack(
-        fit: StackFit.passthrough,
-        children: [
-          Visibility(visible: !shown, maintainState: true, child: widget.child),
-          PageTransitionSwitcher(
-            transitionBuilder: (child, primaryAnimation, secondaryAnimation) =>
-                FadeThroughTransition(
-                  animation: primaryAnimation,
-                  secondaryAnimation: secondaryAnimation,
-                  child: child,
-                ),
-            child: shown
-                ? AppLock(
-                    key: ValueKey(_locks),
-                    pin: settings.appPin.value,
-                    fingerprint: settings.biometricAuth.value,
-                    onUnlock: unlock,
-                  )
-                : null,
-          ),
-        ],
-      );
-    },
-  );
+  Widget build(BuildContext context) {
+    final BiometricsWatcher? watcher = context.watch<BiometricsWatcher?>();
+    return ListenableBuilder(
+      listenable: Listenable.merge([settings.appPin, settings.biometricAuth]),
+      builder: (context, child) {
+        final bool biometricsReady =
+            watcher == null || watcher.value == BiometricAvailability.ready;
+        final bool useFingerprint =
+            settings.biometricAuth.value && biometricsReady;
+        final String? storedPin = settings.appPin.value;
+        final bool shown = (storedPin != null || useFingerprint) && locked;
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Visibility(
+              visible: !shown,
+              maintainState: true,
+              child: widget.child,
+            ),
+            PageTransitionSwitcher(
+              transitionBuilder:
+                  (child, primaryAnimation, secondaryAnimation) =>
+                      FadeThroughTransition(
+                        animation: primaryAnimation,
+                        secondaryAnimation: secondaryAnimation,
+                        child: child,
+                      ),
+              child: shown
+                  ? AppLock(
+                      key: ValueKey(_locks),
+                      pin: storedPin,
+                      fingerprint: useFingerprint,
+                      onUnlock: unlock,
+                    )
+                  : null,
+            ),
+          ],
+        );
+      },
+    );
+  }
 }
 
 class AppLock extends StatefulWidget {
@@ -171,6 +206,11 @@ class _AppLockState extends State<AppLock> {
     );
     if (!mounted) return;
     if (outcome == FingerprintOutcome.unlocked) {
+      final Settings? settings = context.read<Settings?>();
+      if (settings != null) {
+        settings.appPinFailures.value = 0;
+        settings.appPinLockedUntil.value = 0;
+      }
       widget.onUnlock();
       return;
     }
@@ -178,6 +218,27 @@ class _AppLockState extends State<AppLock> {
       _asking = false;
       _outcome = outcome;
     });
+  }
+
+  Future<String?> _verifyPin(String entered) async {
+    final String? stored = widget.pin;
+    if (stored == null) return 'Wrong PIN. Try again.'.tr;
+    final bool ok = await verifyPin(entered, stored);
+    if (!ok) return 'Wrong PIN. Try again.'.tr;
+    if (mounted && needsRehash(stored)) {
+      final Settings? settings = context.read<Settings?>();
+      if (settings != null) {
+        unawaited(
+          hashPin(entered).then((hashed) {
+            if (mounted && settings.appPin.value == stored) {
+              settings.appPin.value = hashed;
+            }
+          }),
+        );
+      }
+    }
+    widget.onUnlock();
+    return null;
   }
 
   @override
@@ -190,13 +251,16 @@ class _AppLockState extends State<AppLock> {
 
   @override
   Widget build(BuildContext context) {
+    final Settings? settings = context.read<Settings?>();
     final String? message = _outcome?.words;
-    if (widget.pin case final pin?) {
+    if (widget.pin != null) {
       return Scaffold(
         body: SafeArea(
           child: PinEntry(
             title: 'Enter your PIN'.tr,
             message: message,
+            attempts: settings?.appPinFailures,
+            lockedUntil: settings?.appPinLockedUntil,
             extraKey: widget.fingerprint
                 ? PinKey(
                     surface: false,
@@ -208,11 +272,7 @@ class _AppLockState extends State<AppLock> {
                     ),
                   )
                 : null,
-            onEntered: (entered) {
-              if (entered != pin) return 'Wrong PIN. Try again.'.tr;
-              widget.onUnlock();
-              return null;
-            },
+            onEntered: _verifyPin,
           ),
         ),
       );
@@ -262,7 +322,7 @@ class FingerprintLock extends StatelessWidget {
               spacing: 16,
               children: [
                 Text(
-                  '${AppInfo.instance.appName} is locked'.tr,
+                  '{app} is locked'.trArgs({'app': AppInfo.instance.appName}),
                   textAlign: TextAlign.center,
                   style: theme.textTheme.headlineSmall?.copyWith(
                     height: 32 / 24,

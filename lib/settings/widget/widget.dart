@@ -1,5 +1,6 @@
 export 'about.dart';
 export 'database.dart';
+export 'diagnostics.dart';
 export 'donations.dart';
 export 'grid.dart';
 export 'handedness.dart';

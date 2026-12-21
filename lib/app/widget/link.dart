@@ -31,7 +31,7 @@ class _AppLinkHandlerState extends State<AppLinkHandler>
   bool _prompting = false;
 
   Future<void> onInitialLink(Uri? url) async {
-    if (url != null) {
+    if (url != null && !appLocked.value) {
       VoidCallback? action = const E621LinkParser().parseOnTap(
         widget.navigatorKey.currentContext!,
         url.toString(),
@@ -46,7 +46,7 @@ class _AppLinkHandlerState extends State<AppLinkHandler>
   }
 
   Future<void> onLink(Uri? url) async {
-    if (url != null) {
+    if (url != null && !appLocked.value) {
       if (!const E621LinkParser().open(
         widget.navigatorKey.currentContext!,
         url.toString(),
@@ -92,7 +92,7 @@ class _AppLinkHandlerState extends State<AppLinkHandler>
       uri.host.isEmpty || uri.host == 'e621.net' || uri.host == 'e926.net';
 
   Future<void> _checkClipboard() async {
-    if (!mounted || _prompting) return;
+    if (!mounted || _prompting || appLocked.value) return;
     if (!context.read<Settings>().clipboardLinkPrompt.value) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text?.trim();

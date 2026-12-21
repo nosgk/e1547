@@ -1,9 +1,11 @@
 export 'background.dart';
+export 'biometrics.dart';
 export 'capabilities.dart';
 export 'initialize.dart';
 export 'link.dart';
 export 'navigation.dart';
 export 'notification.dart';
+export 'pin.dart';
 export 'preferences_backup.dart';
 export 'storage.dart';
 export 'storage.drift.dart';

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -8,6 +9,8 @@ import 'package:e1547/files/files.dart';
 import 'package:e1547/identity/identity.dart';
 import 'package:e1547/logs/logs.dart';
 import 'package:e1547/query/query.dart';
+import 'package:e1547/settings/settings.dart';
+import 'package:e1547/shared/shared.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:notified_preferences/notified_preferences.dart';
@@ -124,6 +127,8 @@ void registerFlutterErrorHandler(
 Future<AppStorage> initializeAppStorage() async {
   final String temporaryFiles = await getTemporaryAppDirectory();
   await completeDbImport();
+  await loadTrustedRoots();
+  await resolveSystemProxy();
   final AppDatabase sqlite = AppDatabase(
     driftDatabase(
       name: 'app',
@@ -134,21 +139,56 @@ Future<AppStorage> initializeAppStorage() async {
     ),
   );
   await discardLegacyFileCache();
-  return AppStorage(
-    preferences: await SharedPreferences.getInstance(),
-    temporaryFiles: temporaryFiles,
-    // TODO: query storage is disabled because a page of writes costs a frame
-    queryCache: CachedQuery.asNewInstance()
-      ..configFlutter(
-        config: const GlobalQueryConfig(
-          staleDuration: Duration(minutes: 5),
-          refetchOnResume: false,
-          refetchOnConnection: false,
+  final preferences = await SharedPreferences.getInstance();
+  final Stream<ConnectionStatus> connections = apiHostConnectionStream(
+    resolveProxy: () async {
+      await resolveSystemProxy();
+      return systemProxy.value;
+    },
+    activeHost: () async {
+      final IdentityRepository identities = IdentityRepository(sqlite);
+      final int id = preferences.getInt('identity') ?? 1;
+      final Identity? identity = await (identities.select(
+        identities.identitiesTable,
+      )..where((tbl) => tbl.id.equals(id))).getSingleOrNull();
+      if (identity != null) {
+        return normalizeHostUrl(identity.host);
+      }
+      final Identity? fallback = (await identities.page(
+        page: 1,
+        limit: 1,
+      )).singleOrNull;
+      return fallback == null ? null : normalizeHostUrl(fallback.host);
+    },
+  );
+  final CachedQuery queryCache = CachedQuery.asNewInstance()
+    ..configFlutter(
+      config: const GlobalQueryConfig(
+        staleDuration: Duration(minutes: 5),
+        refetchOnResume: false,
+        retryConfig: RetryConfig(
+          maxRetries: 3,
+          whenError: retryConnectionErrors,
         ),
       ),
+      connectionStream: connections,
+    );
+  final ConnectionErrorSweeper sweeper = ConnectionErrorSweeper(
+    cache: queryCache,
+  )..attach(connections);
+  return AppStorage(
+    preferences: preferences,
+    temporaryFiles: temporaryFiles,
+    // TODO: query storage is disabled because a page of writes costs a frame
+    queryCache: queryCache,
     sqlite: sqlite,
+    connectionSweeper: sweeper,
   );
 }
+
+/// Predicate for [RetryConfig.whenError]: retries transport errors only.
+FutureOr<bool> retryConnectionErrors(Object error, int attempt) =>
+    isConnectionError(error);
 
 Future<void> backfillOnboardingSeen(AppStorage storage) async {
   if (storage.preferences.getBool('onboardingSeen') ?? false) return;
@@ -194,21 +234,116 @@ Future<void> stageDbImport(String source, String target) async {
 }
 
 Future<void> completeDbImport() async {
+  // Sweep leftover temporary export/import databases from interrupted runs.
+  final String tempDir = await getTemporaryAppDirectory();
+  for (final String name in [
+    'e1547_import.db',
+    'e1547_export.db',
+    'e1547_export.db.enc',
+  ]) {
+    final String path = join(tempDir, name);
+    for (final String suffix in ['', '-wal', '-shm', '-journal']) {
+      final File leftover = File('$path$suffix');
+      if (leftover.existsSync()) {
+        try {
+          await leftover.delete();
+        } on FileSystemException {
+          // Ignore races with other cleanup paths.
+        }
+      }
+    }
+  }
   final dbPath = await getAppDatabasePath();
-  final newDbPath = '$dbPath.new';
+  final newDbPath = await pendingImportPath();
+  final markerPath = await pendingImportMarkerPath();
+  final confirmPath = await pendingImportConfirmPath();
   final newDbFile = File(newDbPath);
 
   if (newDbFile.existsSync()) {
-    final oldDbFile = File(dbPath);
-    try {
-      if (oldDbFile.existsSync()) {
-        await oldDbFile.delete();
+    if (!await stagedImportConfirmed(newDbPath, markerPath, confirmPath)) {
+      Logger('Storage').warn('Discarded an unconfirmed staged import');
+      await discardStagedImport();
+      return;
+    }
+    await swapDatabase(newDbFile, dbPath);
+    await discardStagedImport();
+  }
+}
+
+/// Installs [newDbFile] over [dbPath], preserving the previous database as
+/// `app.db.bak` with automatic rollback if the swap fails midway.
+Future<void> swapDatabase(File newDbFile, String dbPath) async {
+  final logger = Logger('Storage');
+  const companions = ['-wal', '-shm', '-journal'];
+  final oldDbFile = File(dbPath);
+  final backupPath = '$dbPath.bak';
+  final backupFile = File(backupPath);
+  final interrupted = !oldDbFile.existsSync() && backupFile.existsSync();
+  try {
+    if (!interrupted) {
+      if (backupFile.existsSync()) await backupFile.delete();
+      for (final suffix in companions) {
+        final stale = File('$backupPath$suffix');
+        if (stale.existsSync()) await stale.delete();
       }
+      if (oldDbFile.existsSync()) {
+        await oldDbFile.rename(backupPath);
+        for (final suffix in companions) {
+          final companion = File('$dbPath$suffix');
+          if (!companion.existsSync()) continue;
+          try {
+            await companion.rename('$backupPath$suffix');
+          } on FileSystemException {
+            await companion.delete();
+          }
+        }
+      }
+    }
+    for (final suffix in companions) {
+      final stale = File('$dbPath$suffix');
+      if (stale.existsSync()) await stale.delete();
+    }
+    try {
       await newDbFile.rename(dbPath);
     } on Exception {
       await newDbFile.copy(dbPath);
       await newDbFile.delete();
     }
+  } on Exception catch (e, s) {
+    if (!oldDbFile.existsSync() && backupFile.existsSync()) {
+      try {
+        await backupFile.rename(dbPath);
+        for (final suffix in companions) {
+          final companion = File('$backupPath$suffix');
+          if (companion.existsSync()) {
+            try {
+              await companion.rename('$dbPath$suffix');
+            } on FileSystemException {
+              await companion.delete();
+            }
+          }
+        }
+      } on FileSystemException {
+        // Nothing left to restore.
+      }
+    }
+    logger.warn('Failed to install staged import', null, e, s);
+  }
+}
+
+/// Reads `PRAGMA user_version` (header offset 60, big endian) without opening
+/// the database. Returns null if [path] is not a SQLite 3 file.
+Future<int?> readSqliteUserVersion(String path) async {
+  final file = File(path);
+  if (!file.existsSync()) return null;
+  final handle = await file.open();
+  try {
+    final header = await handle.read(64);
+    if (header.length < 64) return null;
+    if (String.fromCharCodes(header.take(15)) != 'SQLite format 3') return null;
+    return ByteData.sublistView(header, 60, 64).getUint32(0);
+  } finally {
+    await handle.close();
   }
 }
 

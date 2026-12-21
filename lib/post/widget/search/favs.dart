@@ -23,7 +23,8 @@ class FavPage extends StatelessWidget {
               ),
             )
           : FilterControllerProvider<PostFilter, Post>(
-              create: (_) => FavoritePostFilter(client),
+              create: (context) =>
+                  FavoritePostFilter(client, null, context.read<Settings?>()),
               keys: (_) => [client],
               child: ChangeNotifierProvider(
                 create: (_) => PostParamsController(
@@ -44,6 +45,39 @@ class FavPage extends StatelessWidget {
                           title: Text('Posts'.tr),
                           children: [
                             const FavoriteOrderSwitch(),
+                            ListTile(
+                              leading: const Icon(
+                                Icons.collections_bookmark_outlined,
+                              ),
+                              title: Text('Local collections'.tr),
+                              onTap: () {
+                                Scaffold.maybeOf(context)?.closeEndDrawer();
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        const PostCollectionsPage(),
+                                  ),
+                                );
+                              },
+                            ),
+                            ListTile(
+                              leading: const Icon(
+                                Icons.cleaning_services_outlined,
+                              ),
+                              title: Text('Clean invalid favorites'.tr),
+                              subtitle: Text(
+                                'Scan and remove deleted posts from favorites'
+                                    .tr,
+                              ),
+                              onTap: () {
+                                Scaffold.maybeOf(context)?.closeEndDrawer();
+                                _showInvalidFavoritesCleanerDialog(
+                                  context,
+                                  client,
+                                  onCleaned: query.invalidate,
+                                );
+                              },
+                            ),
                             const PostPlayModes(),
                             const Divider(),
                             SearchPresetGroup(
@@ -66,6 +100,7 @@ class FavPage extends StatelessWidget {
                             ),
                             const Divider(),
                             const DrawerDenySwitch(),
+                            DrawerPageJumper(state: state, query: query),
                             DrawerTagCounter(
                               posts: state.data?.pages
                                   .expand((p) => p)
@@ -199,6 +234,163 @@ Future<void> _deletePeek(BuildContext context, SearchPreset preset) async {
     SnackBar(
       duration: const Duration(seconds: 2),
       content: Text('Peek deleted'.tr),
+    ),
+  );
+}
+
+Future<void> _showInvalidFavoritesCleanerDialog(
+  BuildContext context,
+  Client client, {
+  required VoidCallback onCleaned,
+}) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final cancelToken = CancelToken();
+  final progress = ValueNotifier<({int page, int found})>((page: 0, found: 0));
+  bool dialogOpen = true;
+
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (dialogContext) => ValueListenableBuilder<({int page, int found})>(
+      valueListenable: progress,
+      builder: (context, value, _) => AlertDialog(
+        title: Text('Scanning favorites...'.tr),
+        content: Row(
+          children: [
+            const SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Text(
+                'Scanned {page} pages · {found} invalid found'.trArgs({
+                  'page': value.page,
+                  'found': value.found,
+                }),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              cancelToken.cancel();
+              if (dialogOpen) {
+                dialogOpen = false;
+                Navigator.of(dialogContext).pop();
+              }
+            },
+            child: Text('CANCEL'.tr),
+          ),
+        ],
+      ),
+    ),
+  ).whenComplete(() => dialogOpen = false);
+
+  List<Post> invalid = const [];
+  bool complete = true;
+  try {
+    final result = await InvalidFavoritesCleaner.scanInvalidFavorites(
+      client,
+      cancelToken: cancelToken,
+      onProgress: (page, found) => progress.value = (page: page, found: found),
+    );
+    invalid = result.$1;
+    complete = result.$2;
+  } on Object {
+    if (dialogOpen && context.mounted) {
+      dialogOpen = false;
+      Navigator.of(context).pop();
+    }
+    progress.dispose();
+    if (!cancelToken.isCancelled && context.mounted) {
+      messenger.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 2),
+          content: Text('Failed to scan favorites'.tr),
+        ),
+      );
+    }
+    return;
+  }
+  progress.dispose();
+  if (dialogOpen && context.mounted) {
+    dialogOpen = false;
+    Navigator.of(context).pop();
+  }
+  if (cancelToken.isCancelled || !context.mounted) return;
+  if (invalid.isEmpty) {
+    messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 2),
+        content: Text(
+          complete
+              ? 'No invalid favorites found'.tr
+              : 'No invalid favorites found in the scanned pages'.tr,
+        ),
+      ),
+    );
+    return;
+  }
+
+  final List<int> restorable = [
+    for (final post in invalid)
+      if (!post.isDeleted) post.id,
+  ];
+  final bool? confirm = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text('Clean invalid favorites'.tr),
+      content: Text(
+        complete
+            ? 'Found {count} deleted or undisplayable posts in favorites. Remove them?'
+                  .trArgs({'count': invalid.length})
+            : 'Found {count} invalid posts in the first 10 pages of favorites. Remove them?'
+                  .trArgs({'count': invalid.length}),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: Text('CANCEL'.tr),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: Text('Remove'.tr),
+        ),
+      ],
+    ),
+  );
+  if (confirm != true || !context.mounted) return;
+
+  final List<int> removed = await InvalidFavoritesCleaner.removeFavorites(
+    client,
+    invalid.map((e) => e.id),
+  );
+  if (removed.isNotEmpty) {
+    onCleaned();
+  }
+  if (!context.mounted) return;
+  final List<int> undoIds = [
+    for (final id in removed)
+      if (restorable.contains(id)) id,
+  ];
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(
+        'Removed {count} invalid favorites'.trArgs({'count': removed.length}),
+      ),
+      action: undoIds.isEmpty
+          ? null
+          : SnackBarAction(
+              label: 'Undo'.tr,
+              onPressed: () async {
+                await InvalidFavoritesCleaner.restoreFavorites(client, undoIds);
+                onCleaned();
+              },
+            ),
     ),
   );
 }
